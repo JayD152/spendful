@@ -1,11 +1,20 @@
-version: "3.8"
 services:
-  app:
+  spendful:
+    image: ${IMAGE_NAME:-ghcr.io/your-org/spendful}:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:
       - "${HOST_PORT:-3000}:3000"
+    env_file:
+      - .env
     environment:
       PORT: 3000
+      NODE_ENV: production
+      DB_FILE: /app/private/spendful.sqlite
+    volumes:
+      - spendful_sqlite:/app/private
+
+volumes:
+  spendful_sqlite:

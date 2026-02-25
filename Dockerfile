@@ -1,38 +1,34 @@
-# Build stage
 FROM oven/bun:1 AS builder
 
 WORKDIR /app
 
-# Copy package files
-COPY package.json bun.lockb* ./
-
-# Install dependencies
+# Install dependencies first for better layer caching
+COPY package.json bun.lock* ./
 RUN bun install --frozen-lockfile
 
-# Copy source code
+# Build app (client + server bundles)
 COPY . .
-
-# Build the application
 RUN bun run build
 
-# Production stage
-FROM oven/bun:1-slim
+
+FROM oven/bun:1-slim AS runtime
 
 WORKDIR /app
 
-# Copy only the compiled files from builder
+# Runtime dependencies only
+COPY package.json bun.lock* ./
+RUN bun install --production --frozen-lockfile
+
+# Built output
 COPY --from=builder /app/dist ./dist
 
-# Copy package.json for any runtime dependencies
-COPY --from=builder /app/package.json ./
-
-# Install only production dependencies if needed
-RUN bun install --production --frozen-lockfile || true
-
-# Expose port (adjust as needed)
-EXPOSE 3000
+# Persistent data directory for SQLite
+RUN mkdir -p /app/private
 
 ENV NODE_ENV=production
+ENV PORT=3000
+ENV DB_FILE=/app/private/spendful.sqlite
 
-# Run the application
-CMD ["bun", "run", "dist/server/server.js"]
+EXPOSE 3000
+
+CMD ["bun", "run", "start"]
