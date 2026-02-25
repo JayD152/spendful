@@ -1,0 +1,5 @@
+{
+  "platform": "web",
+  "database": "postgresql",
+  "themeMode": "dark"
+}
