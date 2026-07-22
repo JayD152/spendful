@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Landmark,
   CreditCard,
@@ -10,21 +10,11 @@ import {
   Wallet,
   TrendingUp,
   TrendingDown,
-  ToggleLeft,
-  ToggleRight,
   X,
   Loader2,
-  Unplug,
 } from 'lucide-react'
 import { formatCurrency, timeAgo } from '../../lib/mock-data'
-import {
-  createAccount,
-  disconnectTeller,
-  fetchAccounts,
-  getTellerConfig,
-  getTellerStatus,
-  saveTellerEnrollment,
-} from '../../api'
+import { createAccount, fetchAccounts } from '../../api'
 
 type AccountType = 'checking' | 'savings' | 'credit_card' | 'loan'
 
@@ -39,62 +29,32 @@ type Account = {
   isManual?: boolean
 }
 
-declare global {
-  interface Window {
-    TellerConnect?: {
-      setup: (config: Record<string, unknown>) => { open: () => void }
-    }
-  }
-}
-
 export const Route = createFileRoute('/_app/accounts')({
   component: AccountsPage,
 })
 
-async function ensureTellerScriptLoaded() {
-  if (typeof window === 'undefined') return
-  if (window.TellerConnect) return
-
-  await new Promise<void>((resolve, reject) => {
-    const script = document.createElement('script')
-    script.src = 'https://cdn.teller.io/connect/connect.js'
-    script.async = false
-    script.onload = () => resolve()
-    script.onerror = () => reject(new Error('Failed to load Teller Connect script'))
-    document.body.appendChild(script)
-  })
-}
-
 function AccountsPage() {
-  const [manualMode, setManualMode] = useState(false)
-  const [showLinkModal, setShowLinkModal] = useState(false)
   const [showManualModal, setShowManualModal] = useState(false)
   const [loading, setLoading] = useState(true)
   const [accounts, setAccounts] = useState<Account[]>([])
-  const [isConnected, setIsConnected] = useState(false)
-  const [linkedBanks, setLinkedBanks] = useState(0)
-  const [maxLinkedBanks, setMaxLinkedBanks] = useState(5)
   const [error, setError] = useState<string | null>(null)
 
-  const refreshData = useCallback(async () => {
+  async function refreshData() {
     setLoading(true)
     setError(null)
     try {
-      const [status, accountList] = await Promise.all([getTellerStatus(), fetchAccounts()])
-      setIsConnected(status.connected)
-      setLinkedBanks(Number(status.linkedBanks ?? 0))
-      setMaxLinkedBanks(Number(status.maxLinkedBanks ?? 5))
+      const accountList = await fetchAccounts()
       setAccounts(accountList as Account[])
     } catch (err: any) {
       setError(String(err?.message ?? err))
     } finally {
       setLoading(false)
     }
-  }, [])
+  }
 
   useEffect(() => {
     void refreshData()
-  }, [refreshData])
+  }, [])
 
   const bankAccounts = useMemo(
     () => accounts.filter((a) => a.type === 'checking' || a.type === 'savings'),
@@ -109,53 +69,22 @@ function AccountsPage() {
   const totalDebt = debtAccounts.reduce((sum, a) => sum + Math.abs(a.balance), 0)
   const netWorth = totalAssets - totalDebt
 
-  async function handleDisconnect() {
-    await disconnectTeller()
-    await refreshData()
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 animate-fade-in-up">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Accounts</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Manage your linked bank and debt accounts
-          </p>
-          <p className="text-xs text-muted-foreground mt-1">
-            Linked banks: {linkedBanks}/{maxLinkedBanks} (one bank can include multiple accounts)
+            Manage your manual bank and debt accounts
           </p>
         </div>
         <div className="flex items-center gap-3">
           <button
-            onClick={() => setManualMode(!manualMode)}
-            className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border border-border hover:bg-secondary/50 transition-colors"
-          >
-            {manualMode ? (
-              <ToggleRight className="w-4 h-4 text-primary" />
-            ) : (
-              <ToggleLeft className="w-4 h-4 text-muted-foreground" />
-            )}
-            Manual Mode {manualMode ? 'On' : 'Off'}
-          </button>
-
-          {isConnected && !manualMode && (
-            <button
-              onClick={handleDisconnect}
-              className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border border-border hover:bg-secondary/50 transition-colors"
-            >
-              <Unplug className="w-3.5 h-3.5" />
-              Disconnect
-            </button>
-          )}
-
-          <button
-            onClick={() => (manualMode ? setShowManualModal(true) : setShowLinkModal(true))}
-            disabled={!manualMode && linkedBanks >= maxLinkedBanks}
+            onClick={() => setShowManualModal(true)}
             className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity active:scale-[0.98]"
           >
             <Plus className="w-3.5 h-3.5" />
-            {manualMode ? 'Add Account' : isConnected ? 'Add Bank' : 'Link Account'}
+            Add Account
           </button>
         </div>
       </div>
@@ -163,12 +92,6 @@ function AccountsPage() {
       {error && (
         <div className="rounded-xl border border-coral/30 bg-coral/5 px-4 py-3 text-xs text-coral">
           {error}
-        </div>
-      )}
-
-      {!manualMode && linkedBanks >= maxLinkedBanks && (
-        <div className="rounded-xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
-          You’ve reached the linked bank limit ({maxLinkedBanks}). Existing linked banks can still include multiple accounts.
         </div>
       )}
 
@@ -186,7 +109,7 @@ function AccountsPage() {
       {loading ? (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="w-4 h-4 animate-spin" />
-          Loading real account data...
+          Loading account data...
         </div>
       ) : (
         <>
@@ -201,7 +124,7 @@ function AccountsPage() {
                 <AccountCard key={account.id} account={account} onRefresh={refreshData} />
               ))}
               {bankAccounts.length === 0 && (
-                <EmptyCard message="No bank accounts yet. Connect Teller to pull live balances." />
+                <EmptyCard message="No bank accounts yet. Add a manual account to get started." />
               )}
             </div>
           </section>
@@ -217,21 +140,11 @@ function AccountsPage() {
                 <AccountCard key={account.id} account={account} isDebt onRefresh={refreshData} />
               ))}
               {debtAccounts.length === 0 && (
-                <EmptyCard message="No debt accounts detected yet." />
+                <EmptyCard message="No debt accounts yet." />
               )}
             </div>
           </section>
         </>
-      )}
-
-      {showLinkModal && (
-        <TellerConnectModal
-          onClose={() => setShowLinkModal(false)}
-          onConnected={async () => {
-            await refreshData()
-            setShowLinkModal(false)
-          }}
-        />
       )}
 
       {showManualModal && (
@@ -359,74 +272,6 @@ function Modal({
         {children}
       </div>
     </div>
-  )
-}
-
-function TellerConnectModal({
-  onClose,
-  onConnected,
-}: {
-  onClose: () => void
-  onConnected: () => Promise<void>
-}) {
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  async function launchTellerConnect() {
-    setLoading(true)
-    setError(null)
-    try {
-      const config = await getTellerConfig()
-      if (!config.configured) {
-        throw new Error('Missing TELLER_APPLICATION_ID in environment configuration.')
-      }
-
-      await ensureTellerScriptLoaded()
-      const client = window.TellerConnect?.setup({
-        applicationId: config.applicationId,
-        environment: config.environment,
-        products: config.products,
-        onSuccess: async (enrollment: any) => {
-          const accessToken =
-            enrollment?.accessToken ??
-            enrollment?.access_token ??
-            enrollment?.token ??
-            ''
-          await saveTellerEnrollment(String(accessToken), enrollment)
-          await onConnected()
-          setLoading(false)
-        },
-        onExit: () => {
-          setLoading(false)
-        },
-      })
-
-      if (!client) throw new Error('Teller Connect is unavailable in this browser.')
-      client.open()
-    } catch (err: any) {
-      setError(String(err?.message ?? err))
-      setLoading(false)
-    }
-  }
-
-  return (
-    <Modal onClose={onClose} title="Link Bank Account">
-      <div className="space-y-4">
-        <p className="text-xs text-muted-foreground leading-relaxed">
-          Connect directly to your bank through Teller. After you finish Teller Connect, Spendful will
-          immediately pull live account balances and transactions.
-        </p>
-        <button
-          onClick={() => void launchTellerConnect()}
-          disabled={loading}
-          className="w-full bg-primary text-primary-foreground py-3 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity flex items-center justify-center gap-2 disabled:opacity-50"
-        >
-          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-          {loading ? 'Opening Teller Connect...' : 'Open Teller Connect'}
-        </button>
-        {error && <p className="text-xs text-coral">{error}</p>}
-      </div>
-    </Modal>
   )
 }
 

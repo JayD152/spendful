@@ -17,8 +17,6 @@ export interface Account {
   type: 'checking' | 'savings' | 'credit_card' | 'loan'
   balance: string
   mask?: string | null
-  tellerAccountId?: string | null
-  tellerAccessToken?: string | null
   isManual?: boolean
   lastSynced?: Date | null
   createdAt?: Date
@@ -33,7 +31,6 @@ export interface Transaction {
   amount: string
   category?: string | null
   date: Date
-  tellerTransactionId?: string | null
   isManual?: boolean
   isLargeExpense?: boolean
   createdAt?: Date
@@ -65,11 +62,3 @@ export interface Insight {
   createdAt?: Date
 }
 
-export interface TellerConnection {
-  id: number
-  userId: number
-  accessToken: string
-  enrollmentJson?: string | null
-  createdAt?: Date
-  updatedAt?: Date
-}

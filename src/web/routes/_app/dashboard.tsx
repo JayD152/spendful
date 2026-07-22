@@ -98,18 +98,18 @@ function DashboardPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 animate-fade-in-up">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
-          <p className="text-sm text-muted-foreground mt-1">Live Teller overview</p>
+          <p className="text-sm text-muted-foreground mt-1">Overview from your manual entries</p>
         </div>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <div className="w-1.5 h-1.5 rounded-full bg-primary animate-glow-pulse" />
-          Synced just now
+          Updated just now
         </div>
       </div>
 
       {loading && (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="w-4 h-4 animate-spin" />
-          Loading live dashboard data...
+          Loading dashboard data...
         </div>
       )}
       {error && (

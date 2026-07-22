@@ -33,56 +33,6 @@ export async function deleteAdminUser(id: number) {
   return res.data as { deleted: boolean; id: number }
 }
 
-// ─── Teller ─────────────────────────────────────────────────────────────────
-
-export async function getTellerConfig() {
-  const res = await api.get('/teller/config')
-  return res.data as {
-    applicationId: string
-    environment: 'sandbox' | 'development' | 'production'
-    products: string[]
-    configured: boolean
-  }
-}
-
-export async function getTellerStatus() {
-  const res = await api.get('/teller/status')
-  return res.data as {
-    connected: boolean
-    hasEnrollment: boolean
-    linkedBanks: number
-    maxLinkedBanks: number
-    environment: string
-    configured: boolean
-    rateLimitedUntil?: number | null
-  }
-}
-
-export async function saveTellerEnrollment(accessToken: string, enrollment: unknown) {
-  const res = await api.post('/teller/enrollment', { accessToken, enrollment })
-  return res.data
-}
-
-export async function disconnectTeller() {
-  const res = await api.post('/teller/disconnect')
-  return res.data
-}
-
-export async function fetchTellerAccounts() {
-  const res = await api.get('/teller/accounts')
-  return res.data.accounts
-}
-
-export async function fetchTellerTransactions(accountId: string) {
-  const res = await api.get(`/teller/accounts/${accountId}/transactions`)
-  return res.data.transactions
-}
-
-export async function fetchTellerBalances(accountId: string) {
-  const res = await api.get(`/teller/accounts/${accountId}/balances`)
-  return res.data.balances
-}
-
 // ─── Accounts ───────────────────────────────────────────────────────────────
 
 export async function fetchAccounts() {

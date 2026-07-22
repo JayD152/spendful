@@ -30,8 +30,6 @@ export const accountsTable = sqliteTable('accounts', {
   type: text('type').$type<AccountType>().notNull(),
   balance: text('balance').notNull().default('0'),
   mask: text('mask'),
-  tellerAccountId: text('teller_account_id'),
-  tellerAccessToken: text('teller_access_token'),
   isManual: integer('is_manual', { mode: 'boolean' }).default(false),
   lastSynced: integer('last_synced', { mode: 'timestamp_ms' }),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).default(sql`(unixepoch() * 1000)`),
@@ -46,7 +44,6 @@ export const transactionsTable = sqliteTable('transactions', {
   amount: text('amount').notNull(),
   category: text('category'),
   date: integer('date', { mode: 'timestamp_ms' }).notNull(),
-  tellerTransactionId: text('teller_transaction_id'),
   isManual: integer('is_manual', { mode: 'boolean' }).default(false),
   isLargeExpense: integer('is_large_expense', { mode: 'boolean' }).default(false),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).default(sql`(unixepoch() * 1000)`),
@@ -78,11 +75,3 @@ export const insightsTable = sqliteTable('insights', {
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).default(sql`(unixepoch() * 1000)`),
 });
 
-export const tellerConnectionsTable = sqliteTable('teller_user_connections', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  userId: integer('user_id').notNull().references(() => usersTable.id),
-  accessToken: text('access_token').notNull(),
-  enrollmentJson: text('enrollment_json'),
-  createdAt: integer('created_at', { mode: 'timestamp_ms' }).default(sql`(unixepoch() * 1000)`),
-  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).default(sql`(unixepoch() * 1000)`),
-});

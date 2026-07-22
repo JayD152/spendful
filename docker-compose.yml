@@ -1,9 +1,6 @@
 services:
   spendful:
     image: ${IMAGE_NAME:-ghcr.io/your-org/spendful}:${IMAGE_TAG:-latest}
-    build:
-      context: .
-      dockerfile: Dockerfile
     restart: unless-stopped
     ports:
       - "${HOST_PORT:-3000}:3000"

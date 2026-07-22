@@ -29,6 +29,8 @@ DB_FILE=private/spendful.sqlite
 
 On first app start, required tables are created automatically.
 
+Manual account and transaction entry is the supported workflow.
+
 For schema changes with Drizzle migrations:
 
 ```bash
@@ -41,26 +43,6 @@ To inspect the DB in Drizzle Studio:
 ```bash
 bun run db:studio
 ```
-
-### Teller Setup (Real Data)
-
-Spendful now uses a real Teller integration for account and transaction data.
-
-1. Copy `.env.example` to `.env`
-2. Set your Teller app ID:
-
-```bash
-TELLER_APPLICATION_ID=app_xxxxx
-TELLER_ENV=sandbox
-TELLER_PRODUCTS=transactions,balance
-```
-
-3. Restart the dev server
-4. Open `Accounts` and click `Link Account` to launch Teller Connect
-
-Notes:
-- `sandbox` works without mTLS client certificates.
-- `development` and `production` require Teller mTLS certificates for end-user data APIs.
 
 ### Google OAuth + Admin Setup
 
@@ -123,6 +105,8 @@ Key settings:
 - SQLite volume: `spendful_sqlite:/app/private`
 - Container DB path: `DB_FILE=/app/private/spendful.sqlite`
 
+The compose file is ready for Portainer stacks as-is. Override `IMAGE_NAME` or `IMAGE_TAG` in Portainer if you want to point at a different registry image.
+
 ### 3) Required environment variables
 
 Provide your app variables in Portainer (or an `.env` file), including:
@@ -131,12 +115,7 @@ Provide your app variables in Portainer (or an `.env` file), including:
 - `GOOGLE_CLIENT_SECRET`
 - `GOOGLE_REDIRECT_URI`
 - `ADMIN_EMAILS`
-- `TELLER_APPLICATION_ID`
-- `TELLER_ENV`
-- `TELLER_PRODUCTS`
-- `TELLER_CERT_PATH` and `TELLER_KEY_PATH` (for Teller `development`/`production`)
-
-If using mTLS cert files in containers, mount them into the service and point `TELLER_CERT_PATH` / `TELLER_KEY_PATH` at those mounted paths.
+- `DB_FILE`
 
 ## Features
 

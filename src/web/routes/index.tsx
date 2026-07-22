@@ -28,7 +28,7 @@ function LandingPage() {
     {
       icon: TrendingUp,
       title: 'Smart Tracking',
-      description: 'Automatically sync transactions from your bank accounts via Teller. Real-time data, straight from the source.',
+      description: 'Track transactions from the manual accounts you add and keep everything in one place.',
     },
     {
       icon: Shield,
@@ -129,7 +129,7 @@ function LandingPage() {
 
       {/* Footer */}
       <footer className="relative z-10 text-center py-6 text-xs text-muted-foreground/50">
-        Secured with bank-level encryption &middot; Powered by Teller
+        Secured with bank-level encryption &middot; Manual entry supported
       </footer>
     </div>
   )

@@ -7,8 +7,6 @@ import {
   AlertTriangle,
   ArrowUpRight,
   ArrowDownRight,
-  ToggleLeft,
-  ToggleRight,
   X,
   Download,
   Calendar,
@@ -47,7 +45,6 @@ type AppTransaction = {
 function TransactionsPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('All')
-  const [manualMode, setManualMode] = useState(false)
   const [showAddModal, setShowAddModal] = useState(false)
   const [transactions, setTransactions] = useState<AppTransaction[]>([])
   const [accounts, setAccounts] = useState<AppAccount[]>([])
@@ -129,25 +126,12 @@ function TransactionsPage() {
         </div>
         <div className="flex items-center gap-3">
           <button
-            onClick={() => setManualMode(!manualMode)}
-            className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border border-border hover:bg-secondary/50 transition-colors"
+            onClick={() => setShowAddModal(true)}
+            className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity"
           >
-            {manualMode ? (
-              <ToggleRight className="w-4 h-4 text-primary" />
-            ) : (
-              <ToggleLeft className="w-4 h-4 text-muted-foreground" />
-            )}
-            Manual
+            <Plus className="w-3.5 h-3.5" />
+            Add Transaction
           </button>
-          {manualMode && (
-            <button
-              onClick={() => setShowAddModal(true)}
-              className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Transaction
-            </button>
-          )}
           <button className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border border-border hover:bg-secondary/50 transition-colors text-muted-foreground">
             <Download className="w-3.5 h-3.5" />
             Export
@@ -224,7 +208,7 @@ function TransactionsPage() {
         {loading && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="w-4 h-4 animate-spin" />
-            Loading live transaction data...
+            Loading transactions...
           </div>
         )}
         {Object.entries(grouped).map(([date, transactions]) => (
@@ -290,7 +274,7 @@ function TransactionsPage() {
       {filtered.length === 0 && (
         <div className="text-center py-16">
           <Filter className="w-8 h-8 text-muted-foreground/30 mx-auto mb-3" />
-          <p className="text-sm text-muted-foreground">No transactions match your filters</p>
+          <p className="text-sm text-muted-foreground">No transactions yet. Add a manual entry to get started.</p>
         </div>
       )}
 

@@ -82,7 +82,7 @@ function InsightsPage() {
     <div className="space-y-6">
       <div className="animate-fade-in-up">
         <h1 className="text-2xl font-bold tracking-tight">Financial Insights</h1>
-        <p className="text-sm text-muted-foreground mt-1">Generated from your live Teller account data</p>
+        <p className="text-sm text-muted-foreground mt-1">Generated from your manual account data</p>
       </div>
 
       {loading && (
@@ -165,7 +165,7 @@ function InsightsPage() {
         ))}
         {!loading && filteredInsights.length === 0 && (
           <div className="rounded-xl border border-border bg-card px-4 py-6 text-sm text-muted-foreground">
-            No insights yet. Connect Teller and sync account activity.
+            No insights yet. Add accounts and transactions to generate them.
           </div>
         )}
       </div>

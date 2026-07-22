@@ -40,8 +40,6 @@ CREATE TABLE IF NOT EXISTS accounts (
     type TEXT NOT NULL,
     balance TEXT NOT NULL DEFAULT '0',
     mask TEXT,
-    teller_account_id TEXT,
-    teller_access_token TEXT,
     is_manual INTEGER DEFAULT 0,
     last_synced INTEGER,
     created_at INTEGER DEFAULT (unixepoch() * 1000),
@@ -57,7 +55,6 @@ CREATE TABLE IF NOT EXISTS transactions (
     amount TEXT NOT NULL,
     category TEXT,
     date INTEGER NOT NULL,
-    teller_transaction_id TEXT,
     is_manual INTEGER DEFAULT 0,
     is_large_expense INTEGER DEFAULT 0,
     created_at INTEGER DEFAULT (unixepoch() * 1000),
@@ -93,15 +90,6 @@ CREATE TABLE IF NOT EXISTS insights (
     FOREIGN KEY(user_id) REFERENCES users(id)
 );
 
-CREATE TABLE IF NOT EXISTS teller_user_connections (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL,
-    access_token TEXT NOT NULL,
-    enrollment_json TEXT,
-    created_at INTEGER DEFAULT (unixepoch() * 1000),
-    updated_at INTEGER DEFAULT (unixepoch() * 1000),
-    FOREIGN KEY(user_id) REFERENCES users(id)
-);
 `);
 
 const db = drizzle(sqlite);
@@ -197,7 +185,6 @@ class DB {
     transactions: DBTable<Type.Transaction>;
     goals: DBTable<Type.Goal>;
     insights: DBTable<Type.Insight>;
-    tellerConnections: DBTable<Type.TellerConnection>;
 
     constructor() {
         this.users = new DBTable<Type.User>(table.usersTable);
@@ -205,7 +192,6 @@ class DB {
         this.transactions = new DBTable<Type.Transaction>(table.transactionsTable);
         this.goals = new DBTable<Type.Goal>(table.goalsTable);
         this.insights = new DBTable<Type.Insight>(table.insightsTable);
-        this.tellerConnections = new DBTable<Type.TellerConnection>(table.tellerConnectionsTable);
     }
 }
 
