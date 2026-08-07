@@ -48,6 +48,8 @@ export async function createAccount(data: {
   institution: string
   type: string
   balance: number
+  maxLimit?: number
+  dueDay?: number
 }) {
   const res = await api.post('/accounts', data)
   return res.data.account
@@ -90,6 +92,7 @@ export async function fetchGoals() {
 export async function createGoal(data: {
   name: string
   targetAmount: number
+  currentAmount?: number
   monthlyContribution: number
   deadline: string
   type: 'savings' | 'debt_payoff'
@@ -133,4 +136,68 @@ export async function fetchMonthlyHistory(months = 6) {
 export async function fetchCategoryBreakdown() {
   const res = await api.get('/overview/categories')
   return res.data.categories
+}
+
+// ─── Budget / Planning ─────────────────────────────────────────────────────
+
+export async function fetchRecurringExpenses() {
+  const res = await api.get('/budget/recurring')
+  return res.data.recurringExpenses as Array<{
+    id: string
+    name: string
+    category: string
+    amount: number
+    dueDay: number
+    priority: 'fixed' | 'essential' | 'flexible'
+  }>
+}
+
+export async function createRecurringExpense(data: {
+  name: string
+  category: string
+  amount: number
+  dueDay: number
+  priority: 'fixed' | 'essential' | 'flexible'
+}) {
+  const res = await api.post('/budget/recurring', data)
+  return res.data.recurringExpense
+}
+
+export async function deleteRecurringExpense(id: string) {
+  await api.delete(`/budget/recurring/${id}`)
+}
+
+export async function fetchPlannerRecommendation(bankBalance?: number) {
+  const res = await api.get('/planner/recommendation', {
+    params: bankBalance !== undefined ? { bankBalance } : {},
+  })
+  return res.data as {
+    bankBalance: number
+    allocations: {
+      requiredExpenses: number
+      flexibleExpenses: number
+      debtPayments: number
+      savingsGoals: number
+      unallocatedCash: number
+    }
+    totals: {
+      requiredExpenseTotal: number
+      flexibleExpenseTotal: number
+      totalMinPayments: number
+    }
+    debtPriority: Array<{
+      id: string
+      name: string
+      dueDay: number
+      dueInDays: number
+      utilizationPct: number
+      balance: number
+      recommendedPayment: number
+    }>
+    savingsPlan: Array<{
+      id: string
+      name: string
+      recommendedContribution: number
+    }>
+  }
 }

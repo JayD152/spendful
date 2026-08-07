@@ -1,10 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Target,
   Plus,
   TrendingUp,
-  Clock,
   CheckCircle2,
   AlertTriangle,
   ArrowRight,
@@ -15,10 +14,20 @@ import {
   Calendar,
 } from 'lucide-react'
 import {
-  mockGoals,
   formatCurrency,
-  type Goal,
 } from '../../lib/mock-data'
+import { createGoal, fetchGoals } from '../../api'
+
+type Goal = {
+  id: string
+  name: string
+  targetAmount: number
+  currentAmount: number
+  deadline: string
+  type: 'savings' | 'debt_payoff'
+  status: 'on_track' | 'behind' | 'ahead'
+  monthlyContribution: number
+}
 
 export const Route = createFileRoute('/_app/goals')({
   component: GoalsPage,
@@ -26,11 +35,71 @@ export const Route = createFileRoute('/_app/goals')({
 
 function GoalsPage() {
   const [showAddModal, setShowAddModal] = useState(false)
-  const goals = mockGoals
+  const [goals, setGoals] = useState<Goal[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  const [newName, setNewName] = useState('')
+  const [newType, setNewType] = useState<'savings' | 'debt_payoff'>('savings')
+  const [newTargetAmount, setNewTargetAmount] = useState('')
+  const [newCurrentAmount, setNewCurrentAmount] = useState('0')
+  const [newMonthlyContribution, setNewMonthlyContribution] = useState('')
+  const [newDeadline, setNewDeadline] = useState('')
+  const [savingGoal, setSavingGoal] = useState(false)
+
+  async function refreshGoals() {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await fetchGoals()
+      setGoals((data ?? []) as Goal[])
+    } catch (err: any) {
+      setError(String(err?.message ?? err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void refreshGoals()
+  }, [])
+
+  async function handleCreateGoal() {
+    if (!newName.trim()) return
+    const targetAmount = Number(newTargetAmount)
+    const currentAmount = Number(newCurrentAmount)
+    const monthlyContribution = Number(newMonthlyContribution)
+    if (!Number.isFinite(targetAmount) || targetAmount <= 0) return
+    if (!Number.isFinite(currentAmount) || currentAmount < 0) return
+    if (!Number.isFinite(monthlyContribution) || monthlyContribution < 0) return
+    if (!newDeadline) return
+
+    setSavingGoal(true)
+    try {
+      await createGoal({
+        name: newName.trim(),
+        type: newType,
+        targetAmount,
+        currentAmount,
+        monthlyContribution,
+        deadline: newDeadline,
+      })
+      setShowAddModal(false)
+      setNewName('')
+      setNewType('savings')
+      setNewTargetAmount('')
+      setNewCurrentAmount('0')
+      setNewMonthlyContribution('')
+      setNewDeadline('')
+      await refreshGoals()
+    } finally {
+      setSavingGoal(false)
+    }
+  }
 
   const totalTargeted = goals.reduce((s, g) => s + g.targetAmount, 0)
   const totalSaved = goals.reduce((s, g) => s + g.currentAmount, 0)
-  const overallProgress = (totalSaved / totalTargeted) * 100
+  const overallProgress = totalTargeted > 0 ? (totalSaved / totalTargeted) * 100 : 0
 
   return (
     <div className="space-y-6">
@@ -71,12 +140,26 @@ function GoalsPage() {
         </div>
       </div>
 
+      {loading && (
+        <div className="text-sm text-muted-foreground">Loading goals...</div>
+      )}
+      {error && (
+        <div className="rounded-xl border border-coral/30 bg-coral/5 px-4 py-3 text-xs text-coral">
+          {error}
+        </div>
+      )}
+
       {/* Goal cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {goals.map((goal, i) => (
           <GoalCard key={goal.id} goal={goal} index={i} />
         ))}
       </div>
+      {!loading && goals.length === 0 && (
+        <div className="rounded-2xl border border-border bg-card p-5 text-sm text-muted-foreground">
+          No goals yet. Create one to start your monthly savings plan.
+        </div>
+      )}
 
       {/* Coaching section */}
       <div className="bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-6">
@@ -117,16 +200,36 @@ function GoalsPage() {
             <div className="space-y-4">
               <div>
                 <label className="text-xs font-medium text-muted-foreground block mb-1.5">Goal Name</label>
-                <input type="text" placeholder="e.g., New Car Down Payment" className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30" />
+                <input
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="e.g., New Car Down Payment"
+                  className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                />
               </div>
               <div>
                 <label className="text-xs font-medium text-muted-foreground block mb-1.5">Type</label>
                 <div className="grid grid-cols-2 gap-2">
-                  <button className="p-3 rounded-xl border-2 border-primary bg-primary/5 text-sm font-medium flex items-center gap-2">
+                  <button
+                    onClick={() => setNewType('savings')}
+                    className={`p-3 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
+                      newType === 'savings'
+                        ? 'border-2 border-primary bg-primary/5'
+                        : 'border border-border bg-secondary/30 text-muted-foreground hover:border-primary/30'
+                    }`}
+                  >
                     <PiggyBank className="w-4 h-4 text-primary" />
                     Savings
                   </button>
-                  <button className="p-3 rounded-xl border border-border bg-secondary/30 text-sm font-medium text-muted-foreground flex items-center gap-2 hover:border-primary/30 transition-colors">
+                  <button
+                    onClick={() => setNewType('debt_payoff')}
+                    className={`p-3 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
+                      newType === 'debt_payoff'
+                        ? 'border-2 border-primary bg-primary/5'
+                        : 'border border-border bg-secondary/30 text-muted-foreground hover:border-primary/30'
+                    }`}
+                  >
                     <CreditCard className="w-4 h-4" />
                     Debt Payoff
                   </button>
@@ -135,19 +238,53 @@ function GoalsPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-medium text-muted-foreground block mb-1.5">Target Amount</label>
-                  <input type="number" placeholder="5,000" className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30" />
+                  <input
+                    type="number"
+                    placeholder="5,000"
+                    value={newTargetAmount}
+                    onChange={(e) => setNewTargetAmount(e.target.value)}
+                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                  />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground block mb-1.5">Monthly Contribution</label>
-                  <input type="number" placeholder="500" className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30" />
+                  <label className="text-xs font-medium text-muted-foreground block mb-1.5">Current Amount</label>
+                  <input
+                    type="number"
+                    placeholder="0"
+                    value={newCurrentAmount}
+                    onChange={(e) => setNewCurrentAmount(e.target.value)}
+                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                  />
                 </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground block mb-1.5">Monthly Contribution</label>
+                  <input
+                    type="number"
+                    placeholder="500"
+                    value={newMonthlyContribution}
+                    onChange={(e) => setNewMonthlyContribution(e.target.value)}
+                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                  />
+                </div>
+                <div />
               </div>
               <div>
                 <label className="text-xs font-medium text-muted-foreground block mb-1.5">Target Date</label>
-                <input type="date" className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30" />
+                <input
+                  type="date"
+                  value={newDeadline}
+                  onChange={(e) => setNewDeadline(e.target.value)}
+                  className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                />
               </div>
-              <button className="w-full bg-primary text-primary-foreground py-3 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity">
-                Create Goal
+              <button
+                onClick={() => void handleCreateGoal()}
+                disabled={savingGoal}
+                className="w-full bg-primary text-primary-foreground py-3 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity disabled:opacity-50"
+              >
+                {savingGoal ? 'Creating...' : 'Create Goal'}
               </button>
             </div>
           </div>

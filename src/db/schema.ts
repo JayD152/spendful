@@ -29,6 +29,8 @@ export const accountsTable = sqliteTable('accounts', {
   institution: text('institution').notNull(),
   type: text('type').$type<AccountType>().notNull(),
   balance: text('balance').notNull().default('0'),
+  creditLimit: text('credit_limit'),
+  dueDay: integer('due_day'),
   mask: text('mask'),
   isManual: integer('is_manual', { mode: 'boolean' }).default(false),
   lastSynced: integer('last_synced', { mode: 'timestamp_ms' }),

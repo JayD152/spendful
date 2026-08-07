@@ -24,6 +24,8 @@ type Account = {
   institution: string
   type: AccountType
   balance: number
+  maxLimit?: number
+  dueDay?: number
   mask: string
   lastSynced: string
   isManual?: boolean
@@ -64,10 +66,21 @@ function AccountsPage() {
     () => accounts.filter((a) => a.type === 'credit_card' || a.type === 'loan'),
     [accounts],
   )
+  const creditCardAccounts = useMemo(
+    () => accounts.filter((a) => a.type === 'credit_card'),
+    [accounts],
+  )
 
   const totalAssets = bankAccounts.reduce((sum, a) => sum + a.balance, 0)
   const totalDebt = debtAccounts.reduce((sum, a) => sum + Math.abs(a.balance), 0)
   const netWorth = totalAssets - totalDebt
+  const totalCreditUsed = creditCardAccounts.reduce((sum, a) => sum + Math.max(0, Math.abs(a.balance)), 0)
+  const totalCreditLimit = creditCardAccounts.reduce((sum, a) => sum + (a.maxLimit ?? 0), 0)
+  const utilizationPct = totalCreditLimit > 0 ? (totalCreditUsed / totalCreditLimit) * 100 : null
+  const utilizationLabel = utilizationPct !== null ? `${utilizationPct.toFixed(1)}%` : 'N/A'
+  const utilizationDetails = totalCreditLimit > 0
+    ? `${formatCurrency(totalCreditUsed)} of ${formatCurrency(totalCreditLimit)}`
+    : 'Add credit limits to calculate'
 
   return (
     <div className="space-y-6">
@@ -95,7 +108,7 @@ function AccountsPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 animate-fade-in-up stagger-1">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 animate-fade-in-up stagger-1">
         <MetricCard title="Total Assets" value={formatCurrency(totalAssets)} icon={<TrendingUp className="w-4 h-4 text-primary" />} />
         <MetricCard title="Total Debt" value={formatCurrency(totalDebt)} icon={<TrendingDown className="w-4 h-4 text-coral" />} danger />
         <MetricCard
@@ -103,6 +116,13 @@ function AccountsPage() {
           value={formatCurrency(netWorth)}
           icon={<Wallet className="w-4 h-4 text-amber-accent" />}
           danger={netWorth < 0}
+        />
+        <MetricCard
+          title="Card Utilization"
+          value={utilizationLabel}
+          icon={<CreditCard className="w-4 h-4 text-coral" />}
+          helperText={utilizationDetails}
+          danger={utilizationPct !== null && utilizationPct >= 30}
         />
       </div>
 
@@ -164,11 +184,13 @@ function MetricCard({
   title,
   value,
   icon,
+  helperText,
   danger,
 }: {
   title: string
   value: string
   icon: React.ReactNode
+  helperText?: string
   danger?: boolean
 }) {
   return (
@@ -182,6 +204,9 @@ function MetricCard({
       <p className={`text-2xl font-bold tabular-nums ${danger ? 'text-coral' : 'text-primary'}`}>
         {value}
       </p>
+      {helperText && (
+        <p className="text-[10px] text-muted-foreground mt-1.5">{helperText}</p>
+      )}
     </div>
   )
 }
@@ -210,6 +235,10 @@ function AccountCard({
     loan: GraduationCap,
   }
   const Icon = iconMap[account.type]
+  const creditUsed = Math.max(0, Math.abs(account.balance))
+  const utilization = account.type === 'credit_card' && account.maxLimit && account.maxLimit > 0
+    ? Math.min((creditUsed / account.maxLimit) * 100, 999)
+    : null
 
   return (
     <div className="bg-card rounded-2xl border border-border p-4 sm:p-5 card-hover group">
@@ -240,6 +269,27 @@ function AccountCard({
       <p className={`text-xl font-bold tabular-nums ${isDebt ? 'text-coral' : ''}`}>
         {formatCurrency(account.balance)}
       </p>
+      {account.type === 'credit_card' && (
+        <div className="mt-2.5 space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+            <span>
+              Limit: {account.maxLimit && account.maxLimit > 0 ? formatCurrency(account.maxLimit) : 'Not set'}
+            </span>
+            <span>{utilization !== null ? `${utilization.toFixed(1)}% used` : ''}</span>
+          </div>
+          {account.dueDay && (
+            <p className="text-[10px] text-muted-foreground">Due monthly on day {account.dueDay}</p>
+          )}
+          {utilization !== null && (
+            <div className="h-1.5 bg-secondary rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full ${utilization >= 30 ? 'bg-coral' : 'bg-primary'}`}
+                style={{ width: `${Math.min(utilization, 100)}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
       <p className="text-[10px] text-muted-foreground mt-1.5">Synced {timeAgo(account.lastSynced)}</p>
       {account.isManual && (
         <span className="mt-2 inline-block rounded-md bg-secondary px-2 py-1 text-[10px] text-muted-foreground">
@@ -286,19 +336,39 @@ function ManualAccountModal({
   const [institution, setInstitution] = useState('')
   const [type, setType] = useState<AccountType>('checking')
   const [balance, setBalance] = useState('')
+  const [maxLimit, setMaxLimit] = useState('')
+  const [dueDay, setDueDay] = useState('')
+  const [formError, setFormError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
   async function handleSubmit() {
     if (!name.trim() || !institution.trim()) return
+    const parsedMaxLimit = Number(maxLimit || '0')
+    const parsedDueDay = Number(dueDay || '0')
+    if (type === 'credit_card' && (!Number.isFinite(parsedMaxLimit) || parsedMaxLimit <= 0)) {
+      setFormError('Credit cards require a max limit greater than 0.')
+      return
+    }
+    if (type === 'credit_card' && (!Number.isInteger(parsedDueDay) || parsedDueDay < 1 || parsedDueDay > 31)) {
+      setFormError('Credit cards require a due day between 1 and 31.')
+      return
+    }
+
+    setFormError(null)
     setLoading(true)
-    await createAccount({
-      name: name.trim(),
-      institution: institution.trim(),
-      type,
-      balance: Number(balance || '0'),
-    })
-    await onCreated()
-    setLoading(false)
+    try {
+      await createAccount({
+        name: name.trim(),
+        institution: institution.trim(),
+        type,
+        balance: Number(balance || '0'),
+        maxLimit: type === 'credit_card' ? parsedMaxLimit : undefined,
+        dueDay: type === 'credit_card' ? parsedDueDay : undefined,
+      })
+      await onCreated()
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
@@ -330,7 +400,15 @@ function ManualAccountModal({
             <label className="text-xs font-medium text-muted-foreground block mb-1.5">Type</label>
             <select
               value={type}
-              onChange={(e) => setType(e.target.value as AccountType)}
+              onChange={(e) => {
+                const nextType = e.target.value as AccountType
+                setType(nextType)
+                setFormError(null)
+                if (nextType !== 'credit_card') {
+                  setMaxLimit('')
+                  setDueDay('')
+                }
+              }}
               className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
             >
               <option value="checking">Checking</option>
@@ -350,6 +428,44 @@ function ManualAccountModal({
             />
           </div>
         </div>
+        {type === 'credit_card' && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1.5">Max Limit</label>
+              <input
+                type="number"
+                placeholder="5000"
+                value={maxLimit}
+                onChange={(e) => {
+                  setMaxLimit(e.target.value)
+                  setFormError(null)
+                }}
+                className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                min="0"
+                step="0.01"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1.5">Due Day</label>
+              <input
+                type="number"
+                placeholder="25"
+                value={dueDay}
+                onChange={(e) => {
+                  setDueDay(e.target.value)
+                  setFormError(null)
+                }}
+                className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                min="1"
+                max="31"
+                step="1"
+              />
+            </div>
+          </div>
+        )}
+        {formError && (
+          <p className="text-xs text-coral">{formError}</p>
+        )}
         <button
           onClick={() => void handleSubmit()}
           disabled={!name.trim() || !institution.trim() || loading}

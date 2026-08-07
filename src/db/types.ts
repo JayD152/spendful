@@ -16,6 +16,8 @@ export interface Account {
   institution: string
   type: 'checking' | 'savings' | 'credit_card' | 'loan'
   balance: string
+  creditLimit?: string | null
+  dueDay?: number | null
   mask?: string | null
   isManual?: boolean
   lastSynced?: Date | null

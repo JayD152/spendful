@@ -6,6 +6,8 @@ export interface Account {
   institution: string
   type: AccountType
   balance: number
+  maxLimit?: number
+  dueDay?: number
   lastSynced: string
   mask: string
 }
@@ -99,6 +101,8 @@ export const mockAccounts: Account[] = [
     institution: 'Chase',
     type: 'credit_card',
     balance: -2340.50,
+    maxLimit: 10000,
+    dueDay: 22,
     lastSynced: '2026-02-22T10:30:00Z',
     mask: '9921',
   },

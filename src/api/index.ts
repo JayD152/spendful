@@ -15,6 +15,8 @@ type AppAccount = {
   institution: string
   type: 'checking' | 'savings' | 'credit_card' | 'loan'
   balance: number
+  maxLimit?: number
+  dueDay?: number
   mask: string
   lastSynced: string
   isManual?: boolean
@@ -29,6 +31,26 @@ type AppTransaction = {
   accountId: string
   isManual?: boolean
   isLargeExpense?: boolean
+}
+
+type AppGoal = {
+  id: string
+  name: string
+  targetAmount: number
+  currentAmount: number
+  monthlyContribution: number
+  deadline: string
+  type: 'savings' | 'debt_payoff'
+  status: 'on_track' | 'behind' | 'ahead'
+}
+
+type RecurringExpense = {
+  id: string
+  name: string
+  category: string
+  amount: number
+  dueDay: number
+  priority: 'fixed' | 'essential' | 'flexible'
 }
 
 type AuthUser = {
@@ -60,6 +82,23 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7
 
 const manualAccounts: AppAccount[] = []
 const manualTransactions: AppTransaction[] = []
+const manualGoals: AppGoal[] = [
+  {
+    id: 'goal-emergency-fund',
+    name: 'Emergency Fund',
+    targetAmount: 10000,
+    currentAmount: 2500,
+    monthlyContribution: 400,
+    deadline: new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 12, 1)).toISOString().slice(0, 10),
+    type: 'savings',
+    status: 'on_track',
+  },
+]
+const recurringExpenses: RecurringExpense[] = [
+  { id: 'exp-rent', name: 'Rent', category: 'Housing', amount: 1800, dueDay: 1, priority: 'fixed' },
+  { id: 'exp-groceries', name: 'Groceries', category: 'Food & Dining', amount: 600, dueDay: 7, priority: 'essential' },
+  { id: 'exp-gas', name: 'Gas', category: 'Transportation', amount: 250, dueDay: 10, priority: 'essential' },
+]
 const sessions = new Map<string, SessionRecord>()
 const memoryUsers = new Map<number, AuthUser>()
 let memoryUserIdCounter = 1
@@ -239,6 +278,162 @@ function safeNumber(value: unknown): number {
   const n = Number(value)
   return Number.isFinite(n) ? n : 0
 }
+
+function safeDueDay(value: unknown): number | undefined {
+  const n = Math.floor(Number(value))
+  if (!Number.isFinite(n) || n < 1 || n > 31) return undefined
+  return n
+}
+
+function monthStartIso(date = new Date()): string {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)).toISOString().slice(0, 7)
+}
+
+function daysUntilDue(dueDay: number, now = new Date()): number {
+  const currentDay = now.getUTCDate()
+  if (dueDay >= currentDay) return dueDay - currentDay
+  return 31 - currentDay + dueDay
+}
+
+function computeGoalStatus(goal: AppGoal): AppGoal['status'] {
+  if (goal.targetAmount <= 0) return 'on_track'
+  const progress = goal.currentAmount / goal.targetAmount
+  if (progress >= 1) return 'ahead'
+
+  const deadline = new Date(goal.deadline)
+  const now = new Date()
+  const totalMonths = Math.max(
+    1,
+    (deadline.getUTCFullYear() - now.getUTCFullYear()) * 12 +
+      (deadline.getUTCMonth() - now.getUTCMonth()) +
+      1,
+  )
+  const remaining = Math.max(0, goal.targetAmount - goal.currentAmount)
+  const neededMonthly = remaining / totalMonths
+
+  if (goal.monthlyContribution >= neededMonthly * 1.1) return 'ahead'
+  if (goal.monthlyContribution >= neededMonthly * 0.95) return 'on_track'
+  return 'behind'
+}
+
+function computeMonthlyPlan(input?: { bankBalance?: number }) {
+  const bankBalance = Number.isFinite(input?.bankBalance)
+    ? Number(input?.bankBalance ?? 0)
+    : manualAccounts
+        .filter((a) => a.type === 'checking' || a.type === 'savings')
+        .reduce((sum, a) => sum + Math.max(0, a.balance), 0)
+
+  const requiredExpenses = recurringExpenses.filter((e) => e.priority === 'fixed' || e.priority === 'essential')
+  const flexibleExpenses = recurringExpenses.filter((e) => e.priority === 'flexible')
+  const requiredExpenseTotal = requiredExpenses.reduce((sum, e) => sum + e.amount, 0)
+  const flexibleExpenseTotal = flexibleExpenses.reduce((sum, e) => sum + e.amount, 0)
+
+  const today = new Date()
+  const cards = manualAccounts
+    .filter((a) => a.type === 'credit_card')
+    .map((card) => {
+      const used = Math.max(0, Math.abs(card.balance))
+      const limit = card.maxLimit ?? 0
+      const utilization = limit > 0 ? used / limit : 0
+      const dueDay = card.dueDay ?? 25
+      const dueInDays = daysUntilDue(dueDay, today)
+      const minPayment = Math.max(25, used * 0.02)
+      const priorityScore = utilization * 100 + (dueInDays <= 7 ? 20 : 0) + (dueInDays <= 3 ? 10 : 0)
+      return {
+        id: card.id,
+        name: card.name,
+        balance: used,
+        dueDay,
+        dueInDays,
+        limit,
+        utilization,
+        minPayment,
+        priorityScore,
+      }
+    })
+    .sort((a, b) => b.priorityScore - a.priorityScore)
+
+  const totalMinPayments = cards.reduce((sum, card) => sum + card.minPayment, 0)
+  const expenseAllocation = Math.min(bankBalance, requiredExpenseTotal)
+  let remainingCash = Math.max(0, bankBalance - expenseAllocation)
+
+  const debtPlan = cards.map((card) => ({
+    ...card,
+    recommendedPayment: 0,
+  }))
+
+  for (const card of debtPlan) {
+    if (remainingCash <= 0) break
+    const payment = Math.min(remainingCash, card.minPayment)
+    card.recommendedPayment += payment
+    remainingCash -= payment
+  }
+
+  for (const card of debtPlan) {
+    if (remainingCash <= 0) break
+    const extraToThirty = card.limit > 0 ? Math.max(0, card.balance - card.limit * 0.3) : 0
+    if (extraToThirty <= 0) continue
+    const payment = Math.min(remainingCash, extraToThirty)
+    card.recommendedPayment += payment
+    remainingCash -= payment
+  }
+
+  for (const card of debtPlan) {
+    if (remainingCash <= 0) break
+    const payment = Math.min(remainingCash, Math.max(0, card.balance - card.recommendedPayment))
+    card.recommendedPayment += payment
+    remainingCash -= payment
+  }
+
+  const savingsGoals = manualGoals
+    .filter((goal) => goal.type === 'savings')
+    .map((goal) => ({
+      ...goal,
+      neededThisMonth: Math.max(0, goal.monthlyContribution),
+      recommendedContribution: 0,
+    }))
+
+  for (const goal of savingsGoals) {
+    if (remainingCash <= 0) break
+    const contribution = Math.min(remainingCash, goal.neededThisMonth)
+    goal.recommendedContribution = contribution
+    remainingCash -= contribution
+  }
+
+  const totalDebtRecommended = debtPlan.reduce((sum, card) => sum + card.recommendedPayment, 0)
+  const totalSavingsRecommended = savingsGoals.reduce((sum, goal) => sum + goal.recommendedContribution, 0)
+
+  return {
+    bankBalance: Number(bankBalance.toFixed(2)),
+    allocations: {
+      requiredExpenses: Number(expenseAllocation.toFixed(2)),
+      flexibleExpenses: Number(Math.min(remainingCash, flexibleExpenseTotal).toFixed(2)),
+      debtPayments: Number(totalDebtRecommended.toFixed(2)),
+      savingsGoals: Number(totalSavingsRecommended.toFixed(2)),
+      unallocatedCash: Number(remainingCash.toFixed(2)),
+    },
+    totals: {
+      requiredExpenseTotal: Number(requiredExpenseTotal.toFixed(2)),
+      flexibleExpenseTotal: Number(flexibleExpenseTotal.toFixed(2)),
+      totalMinPayments: Number(totalMinPayments.toFixed(2)),
+    },
+    debtPriority: debtPlan.map((card) => ({
+      id: card.id,
+      name: card.name,
+      dueDay: card.dueDay,
+      dueInDays: card.dueInDays,
+      utilizationPct: Number((card.utilization * 100).toFixed(1)),
+      balance: Number(card.balance.toFixed(2)),
+      recommendedPayment: Number(card.recommendedPayment.toFixed(2)),
+    })),
+    savingsPlan: savingsGoals.map((goal) => ({
+      id: goal.id,
+      name: goal.name,
+      recommendedContribution: Number(goal.recommendedContribution.toFixed(2)),
+    })),
+  }
+}
+
 function getCacheValue<T>(entry: CacheEntry<T> | null): T | null {
   if (!entry) return null
   return Date.now() <= entry.expiresAt ? entry.value : null
@@ -435,12 +630,17 @@ api.get('/accounts', async (c) => {
 
 api.post('/accounts', async (c) => {
   const body = await c.req.json()
+  const accountType = String(body?.type ?? 'checking') as AppAccount['type']
+  const parsedMaxLimit = safeNumber(body?.maxLimit)
+  const dueDay = safeDueDay(body?.dueDay)
   const account: AppAccount = {
     id: `manual-account-${Date.now()}`,
     name: String(body?.name ?? 'Manual Account'),
     institution: String(body?.institution ?? 'Manual'),
-    type: body?.type ?? 'checking',
+    type: accountType,
     balance: safeNumber(body?.balance),
+    maxLimit: accountType === 'credit_card' && parsedMaxLimit > 0 ? parsedMaxLimit : undefined,
+    dueDay: accountType === 'credit_card' ? dueDay : undefined,
     mask: String(body?.mask ?? '0000'),
     lastSynced: new Date().toISOString(),
     isManual: true,
@@ -452,7 +652,28 @@ api.post('/accounts', async (c) => {
 api.put('/accounts/:id', async (c) => {
   const id = c.req.param('id')
   const body = await c.req.json()
-  return c.json({ account: { id, ...body }, message: 'Account updated' })
+  const index = manualAccounts.findIndex((account) => account.id === id)
+  if (index < 0) return c.json({ error: 'Account not found' }, 404)
+
+  const existing = manualAccounts[index]!
+  const nextType = body?.type ? String(body.type) as AppAccount['type'] : existing.type
+  const nextMaxLimit = safeNumber(body?.maxLimit)
+  manualAccounts[index] = {
+    ...existing,
+    ...body,
+    type: nextType,
+    balance: body?.balance !== undefined ? safeNumber(body.balance) : existing.balance,
+    maxLimit:
+      nextType === 'credit_card'
+        ? (body?.maxLimit !== undefined ? (nextMaxLimit > 0 ? nextMaxLimit : undefined) : existing.maxLimit)
+        : undefined,
+    dueDay: nextType === 'credit_card'
+      ? (body?.dueDay !== undefined ? safeDueDay(body.dueDay) : existing.dueDay)
+      : undefined,
+    lastSynced: new Date().toISOString(),
+  }
+
+  return c.json({ account: manualAccounts[index], message: 'Account updated' })
 })
 
 api.delete('/accounts/:id', async (c) => {
@@ -460,6 +681,55 @@ api.delete('/accounts/:id', async (c) => {
   const index = manualAccounts.findIndex((account) => account.id === id)
   if (index >= 0) manualAccounts.splice(index, 1)
   return c.json({ deleted: true, id })
+})
+
+// ─── Recurring Expense / Budget Routes ─────────────────────────────────────
+
+api.get('/budget/recurring', async (c) => {
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized', recurringExpenses: [] }, 401)
+  return c.json({ recurringExpenses })
+})
+
+api.post('/budget/recurring', async (c) => {
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+
+  const body = await c.req.json()
+  const dueDay = safeDueDay(body?.dueDay)
+  if (!dueDay) return c.json({ error: 'dueDay must be between 1 and 31' }, 400)
+
+  const expense: RecurringExpense = {
+    id: `recurring-expense-${Date.now()}`,
+    name: String(body?.name ?? 'Recurring Expense').trim(),
+    category: String(body?.category ?? 'Other').trim(),
+    amount: Math.max(0, safeNumber(body?.amount)),
+    dueDay,
+    priority: body?.priority === 'fixed' || body?.priority === 'essential' || body?.priority === 'flexible'
+      ? body.priority
+      : 'essential',
+  }
+  recurringExpenses.push(expense)
+  return c.json({ recurringExpense: expense })
+})
+
+api.delete('/budget/recurring/:id', async (c) => {
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+
+  const id = c.req.param('id')
+  const index = recurringExpenses.findIndex((expense) => expense.id === id)
+  if (index >= 0) recurringExpenses.splice(index, 1)
+  return c.json({ deleted: true, id })
+})
+
+api.get('/planner/recommendation', async (c) => {
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+
+  const bankBalance = c.req.query('bankBalance')
+  const parsed = bankBalance === undefined ? undefined : safeNumber(bankBalance)
+  return c.json(computeMonthlyPlan({ bankBalance: parsed }))
 })
 
 // ─── Transaction Routes ─────────────────────────────────────────────────────
@@ -511,22 +781,66 @@ api.delete('/transactions/:id', async (c) => {
 // ─── Goal Routes ────────────────────────────────────────────────────────────
 
 api.get('/goals', async (c) => {
-  return c.json({ goals: [], message: 'Fetch from database' })
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized', goals: [] }, 401)
+
+  const goals = manualGoals.map((goal) => ({
+    ...goal,
+    status: computeGoalStatus(goal),
+  }))
+  return c.json({ goals })
 })
 
 api.post('/goals', async (c) => {
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+
   const body = await c.req.json()
-  return c.json({ goal: body, message: 'Goal created' })
+  const goal: AppGoal = {
+    id: `goal-${Date.now()}`,
+    name: String(body?.name ?? 'Goal').trim(),
+    targetAmount: Math.max(0, safeNumber(body?.targetAmount)),
+    currentAmount: Math.max(0, safeNumber(body?.currentAmount)),
+    monthlyContribution: Math.max(0, safeNumber(body?.monthlyContribution)),
+    deadline: String(body?.deadline ?? new Date().toISOString().slice(0, 10)),
+    type: body?.type === 'debt_payoff' ? 'debt_payoff' : 'savings',
+    status: 'on_track',
+  }
+  goal.status = computeGoalStatus(goal)
+  manualGoals.push(goal)
+  return c.json({ goal, message: 'Goal created' })
 })
 
 api.put('/goals/:id', async (c) => {
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+
   const id = c.req.param('id')
   const body = await c.req.json()
-  return c.json({ goal: { id, ...body }, message: 'Goal updated' })
+  const index = manualGoals.findIndex((goal) => goal.id === id)
+  if (index < 0) return c.json({ error: 'Goal not found' }, 404)
+
+  const existing = manualGoals[index]!
+  const updated: AppGoal = {
+    ...existing,
+    ...body,
+    targetAmount: body?.targetAmount !== undefined ? Math.max(0, safeNumber(body.targetAmount)) : existing.targetAmount,
+    currentAmount: body?.currentAmount !== undefined ? Math.max(0, safeNumber(body.currentAmount)) : existing.currentAmount,
+    monthlyContribution: body?.monthlyContribution !== undefined ? Math.max(0, safeNumber(body.monthlyContribution)) : existing.monthlyContribution,
+    type: body?.type === 'debt_payoff' || body?.type === 'savings' ? body.type : existing.type,
+  }
+  updated.status = computeGoalStatus(updated)
+  manualGoals[index] = updated
+  return c.json({ goal: updated, message: 'Goal updated' })
 })
 
 api.delete('/goals/:id', async (c) => {
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+
   const id = c.req.param('id')
+  const index = manualGoals.findIndex((goal) => goal.id === id)
+  if (index >= 0) manualGoals.splice(index, 1)
   return c.json({ deleted: true, id })
 })
 
@@ -539,6 +853,7 @@ api.get('/insights', async (c) => {
   const overview = computeOverview(manualAccounts, manualTransactions.filter((tx) => tx.date.startsWith(monthStartIso())))
 
   const insights: Array<{ id: string; type: 'alert' | 'warning' | 'success' | 'info'; title: string; description: string }> = []
+  const plan = computeMonthlyPlan()
 
   const largePurchase = manualTransactions.find((tx) => tx.amount < -300)
   if (largePurchase) {
@@ -563,11 +878,33 @@ api.get('/insights', async (c) => {
     .filter((account) => account.type === 'credit_card' || account.type === 'loan')
     .reduce((sum, account) => sum + Math.abs(account.balance), 0)
   if (debt > 0) {
+    const topPriority = plan.debtPriority[0]
     insights.push({
       id: 'ins-debt',
       type: 'info',
       title: 'Debt Paydown Opportunity',
-      description: `You currently carry $${debt.toFixed(2)} in debt. Prioritize highest-interest balances first.`,
+      description: topPriority
+        ? `You currently carry $${debt.toFixed(2)} in debt. Prioritize ${topPriority.name} first (${topPriority.utilizationPct}% utilized, due in ${topPriority.dueInDays} days).`
+        : `You currently carry $${debt.toFixed(2)} in debt. Prioritize highest-utilization cards first.`,
+    })
+  }
+
+  if (plan.allocations.requiredExpenses < plan.totals.requiredExpenseTotal) {
+    insights.push({
+      id: 'ins-cashflow-gap',
+      type: 'alert',
+      title: 'Required Bills May Not Be Fully Covered',
+      description: `Required recurring expenses are $${plan.totals.requiredExpenseTotal.toFixed(2)} but current bank cash allocates only $${plan.allocations.requiredExpenses.toFixed(2)}.`,
+    })
+  }
+
+  const uncoveredGoal = plan.savingsPlan.find((goal) => goal.recommendedContribution <= 0)
+  if (uncoveredGoal) {
+    insights.push({
+      id: 'ins-goal-funding',
+      type: 'warning',
+      title: 'Savings Goal Contribution Is Underfunded',
+      description: `${uncoveredGoal.name} has no recommended contribution this month after bills and debt. Consider reducing flexible spending.`,
     })
   }
 

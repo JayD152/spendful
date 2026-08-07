@@ -92,6 +92,19 @@ CREATE TABLE IF NOT EXISTS insights (
 
 `);
 
+// Backfill columns for existing local databases without running migrations.
+try {
+    sqlite.exec("ALTER TABLE accounts ADD COLUMN credit_limit TEXT;");
+} catch {
+    // Column already exists.
+}
+
+try {
+    sqlite.exec("ALTER TABLE accounts ADD COLUMN due_day INTEGER;");
+} catch {
+    // Column already exists.
+}
+
 const db = drizzle(sqlite);
 
 class DBTable<T extends Record<string, any>> {
