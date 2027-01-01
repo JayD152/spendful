@@ -8,11 +8,11 @@ import * as table from './schema';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
 
 function resolveDbPath() {
-        const configured = process.env.DB_FILE ?? process.env.DB_FILE_NAME;
-        if (configured && !configured.includes('://')) {
-                return path.resolve(process.cwd(), configured);
-        }
-        return path.resolve(process.cwd(), 'private/spendful.sqlite');
+    const configured = process.env.DB_FILE ?? process.env.DB_FILE_NAME;
+    if (configured && !configured.includes('://')) {
+        return path.resolve(process.cwd(), configured);
+    }
+    return path.resolve(process.cwd(), 'private/spendful.sqlite');
 }
 
 const dbPath = resolveDbPath();
@@ -27,9 +27,18 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT NOT NULL UNIQUE,
     google_id TEXT UNIQUE,
     avatar TEXT,
-    manual_mode INTEGER DEFAULT 0,
     created_at INTEGER DEFAULT (unixepoch() * 1000),
     updated_at INTEGER DEFAULT (unixepoch() * 1000)
+);
+
+CREATE TABLE IF NOT EXISTS pay_settings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL UNIQUE,
+    pay_amount TEXT NOT NULL DEFAULT '0',
+    pay_frequency TEXT NOT NULL DEFAULT 'weekly',
+    next_pay_date TEXT,
+    updated_at INTEGER DEFAULT (unixepoch() * 1000),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -39,27 +48,26 @@ CREATE TABLE IF NOT EXISTS accounts (
     institution TEXT NOT NULL,
     type TEXT NOT NULL,
     balance TEXT NOT NULL DEFAULT '0',
+    credit_limit TEXT,
+    due_day INTEGER,
     mask TEXT,
-    is_manual INTEGER DEFAULT 0,
-    last_synced INTEGER,
     created_at INTEGER DEFAULT (unixepoch() * 1000),
     updated_at INTEGER DEFAULT (unixepoch() * 1000),
-    FOREIGN KEY(user_id) REFERENCES users(id)
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
-    account_id INTEGER NOT NULL,
+    account_id INTEGER,
     description TEXT NOT NULL,
     amount TEXT NOT NULL,
     category TEXT,
     date INTEGER NOT NULL,
-    is_manual INTEGER DEFAULT 0,
     is_large_expense INTEGER DEFAULT 0,
     created_at INTEGER DEFAULT (unixepoch() * 1000),
-    FOREIGN KEY(user_id) REFERENCES users(id),
-    FOREIGN KEY(account_id) REFERENCES accounts(id)
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS goals (
@@ -68,13 +76,68 @@ CREATE TABLE IF NOT EXISTS goals (
     name TEXT NOT NULL,
     target_amount TEXT NOT NULL,
     current_amount TEXT NOT NULL DEFAULT '0',
+    weekly_contribution TEXT DEFAULT '0',
     monthly_contribution TEXT DEFAULT '0',
     deadline INTEGER,
     type TEXT NOT NULL,
+    debt_scope TEXT NOT NULL DEFAULT 'custom',
+    linked_account_id INTEGER,
     status TEXT DEFAULT 'on_track',
     created_at INTEGER DEFAULT (unixepoch() * 1000),
     updated_at INTEGER DEFAULT (unixepoch() * 1000),
-    FOREIGN KEY(user_id) REFERENCES users(id)
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(linked_account_id) REFERENCES accounts(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    amount TEXT NOT NULL DEFAULT '0',
+    category TEXT NOT NULL DEFAULT 'Subscriptions',
+    billing_day INTEGER NOT NULL DEFAULT 1,
+    next_billing_date TEXT NOT NULL,
+    billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+    kind TEXT NOT NULL DEFAULT 'subscription',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER DEFAULT (unixepoch() * 1000),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS weekly_checkins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    week_start TEXT NOT NULL,
+    checkin_date TEXT NOT NULL,
+    pay_amount TEXT NOT NULL DEFAULT '0',
+    pay_frequency TEXT NOT NULL DEFAULT 'weekly',
+    got_paid_this_week INTEGER NOT NULL DEFAULT 1,
+    weekly_pay_equivalent TEXT NOT NULL DEFAULT '0',
+    total_bank_balance TEXT NOT NULL DEFAULT '0',
+    total_debt TEXT NOT NULL DEFAULT '0',
+    total_savings_goals_current TEXT NOT NULL DEFAULT '0',
+    total_savings_goals_target TEXT NOT NULL DEFAULT '0',
+    total_subscriptions_monthly TEXT NOT NULL DEFAULT '0',
+    total_subscriptions_weekly TEXT NOT NULL DEFAULT '0',
+    net_worth TEXT NOT NULL DEFAULT '0',
+    notes TEXT,
+    created_at INTEGER DEFAULT (unixepoch() * 1000),
+    updated_at INTEGER DEFAULT (unixepoch() * 1000),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS weekly_checkin_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    checkin_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    item_type TEXT NOT NULL,
+    ref_id INTEGER,
+    label TEXT NOT NULL,
+    amount TEXT NOT NULL DEFAULT '0',
+    meta_json TEXT,
+    FOREIGN KEY(checkin_id) REFERENCES weekly_checkins(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS insights (
@@ -87,22 +150,31 @@ CREATE TABLE IF NOT EXISTS insights (
     action_label TEXT,
     is_read INTEGER DEFAULT 0,
     created_at INTEGER DEFAULT (unixepoch() * 1000),
-    FOREIGN KEY(user_id) REFERENCES users(id)
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_weekly_checkins_user_date ON weekly_checkins(user_id, checkin_date DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_weekly_checkin_items_checkin ON weekly_checkin_items(checkin_id);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id);
+CREATE INDEX IF NOT EXISTS idx_goals_user ON goals(user_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(user_id);
 `);
 
-// Backfill columns for existing local databases without running migrations.
-try {
-    sqlite.exec("ALTER TABLE accounts ADD COLUMN credit_limit TEXT;");
-} catch {
-    // Column already exists.
-}
-
-try {
-    sqlite.exec("ALTER TABLE accounts ADD COLUMN due_day INTEGER;");
-} catch {
-    // Column already exists.
+// Safe backfills for existing local SQLite databases without running migrations.
+const safeAlterStatements = [
+    "ALTER TABLE accounts ADD COLUMN credit_limit TEXT;",
+    "ALTER TABLE accounts ADD COLUMN due_day INTEGER;",
+    "ALTER TABLE goals ADD COLUMN weekly_contribution TEXT DEFAULT '0';",
+    "ALTER TABLE goals ADD COLUMN debt_scope TEXT NOT NULL DEFAULT 'custom';",
+    "ALTER TABLE goals ADD COLUMN linked_account_id INTEGER;",
+];
+for (const stmt of safeAlterStatements) {
+    try {
+        sqlite.exec(stmt);
+    } catch {
+        // Column already exists.
+    }
 }
 
 const db = drizzle(sqlite);
@@ -194,19 +266,27 @@ class DBTable<T extends Record<string, any>> {
 
 class DB {
     users: DBTable<Type.User>;
+    paySettings: DBTable<Type.PaySettings>;
     accounts: DBTable<Type.Account>;
     transactions: DBTable<Type.Transaction>;
     goals: DBTable<Type.Goal>;
+    subscriptions: DBTable<Type.Subscription>;
+    weeklyCheckins: DBTable<Type.WeeklyCheckin>;
+    weeklyCheckinItems: DBTable<Type.WeeklyCheckinItem>;
     insights: DBTable<Type.Insight>;
 
     constructor() {
         this.users = new DBTable<Type.User>(table.usersTable);
+        this.paySettings = new DBTable<Type.PaySettings>(table.paySettingsTable);
         this.accounts = new DBTable<Type.Account>(table.accountsTable);
         this.transactions = new DBTable<Type.Transaction>(table.transactionsTable);
         this.goals = new DBTable<Type.Goal>(table.goalsTable);
+        this.subscriptions = new DBTable<Type.Subscription>(table.subscriptionsTable);
+        this.weeklyCheckins = new DBTable<Type.WeeklyCheckin>(table.weeklyCheckinsTable);
+        this.weeklyCheckinItems = new DBTable<Type.WeeklyCheckinItem>(table.weeklyCheckinItemsTable);
         this.insights = new DBTable<Type.Insight>(table.insightsTable);
     }
 }
 
 const dbInstance = new DB();
-export { db as _db, dbInstance as db };
+export { db as _db, dbInstance as db, sqlite };

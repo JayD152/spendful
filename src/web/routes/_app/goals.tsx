@@ -1,117 +1,98 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { createFileRoute, Link } from '@tanstack/react-router'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Target,
   Plus,
   TrendingUp,
   CheckCircle2,
   AlertTriangle,
-  ArrowRight,
   PiggyBank,
   CreditCard,
   X,
-  Zap,
   Calendar,
+  Pencil,
+  Trash2,
+  Loader2,
+  Link2,
+  Layers,
+  SlidersHorizontal,
 } from 'lucide-react'
 import {
-  formatCurrency,
-} from '../../lib/mock-data'
-import { createGoal, fetchGoals } from '../../api'
-
-type Goal = {
-  id: string
-  name: string
-  targetAmount: number
-  currentAmount: number
-  deadline: string
-  type: 'savings' | 'debt_payoff'
-  status: 'on_track' | 'behind' | 'ahead'
-  monthlyContribution: number
-}
+  createGoal,
+  deleteGoal,
+  fetchAccounts,
+  fetchGoals,
+  updateGoal,
+  type AppAccount,
+  type AppGoal,
+  type GoalDebtScope,
+  type GoalType,
+} from '../../api'
+import { formatCurrency, formatFullDate } from '../../lib/format'
 
 export const Route = createFileRoute('/_app/goals')({
   component: GoalsPage,
 })
 
 function GoalsPage() {
-  const [showAddModal, setShowAddModal] = useState(false)
-  const [goals, setGoals] = useState<Goal[]>([])
+  const [showModal, setShowModal] = useState(false)
+  const [editing, setEditing] = useState<AppGoal | null>(null)
+  const [goals, setGoals] = useState<AppGoal[]>([])
+  const [accounts, setAccounts] = useState<AppAccount[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const [newName, setNewName] = useState('')
-  const [newType, setNewType] = useState<'savings' | 'debt_payoff'>('savings')
-  const [newTargetAmount, setNewTargetAmount] = useState('')
-  const [newCurrentAmount, setNewCurrentAmount] = useState('0')
-  const [newMonthlyContribution, setNewMonthlyContribution] = useState('')
-  const [newDeadline, setNewDeadline] = useState('')
-  const [savingGoal, setSavingGoal] = useState(false)
-
-  async function refreshGoals() {
+  async function refreshAll() {
     setLoading(true)
     setError(null)
     try {
-      const data = await fetchGoals()
-      setGoals((data ?? []) as Goal[])
+      const [goalList, accountList] = await Promise.all([fetchGoals(), fetchAccounts()])
+      setGoals(goalList)
+      setAccounts(accountList)
     } catch (err: any) {
-      setError(String(err?.message ?? err))
+      setError(String(err?.response?.data?.error ?? err?.message ?? err))
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
-    void refreshGoals()
+    void refreshAll()
   }, [])
 
-  async function handleCreateGoal() {
-    if (!newName.trim()) return
-    const targetAmount = Number(newTargetAmount)
-    const currentAmount = Number(newCurrentAmount)
-    const monthlyContribution = Number(newMonthlyContribution)
-    if (!Number.isFinite(targetAmount) || targetAmount <= 0) return
-    if (!Number.isFinite(currentAmount) || currentAmount < 0) return
-    if (!Number.isFinite(monthlyContribution) || monthlyContribution < 0) return
-    if (!newDeadline) return
+  const creditCards = useMemo(
+    () => accounts.filter((a) => a.type === 'credit_card'),
+    [accounts],
+  )
 
-    setSavingGoal(true)
-    try {
-      await createGoal({
-        name: newName.trim(),
-        type: newType,
-        targetAmount,
-        currentAmount,
-        monthlyContribution,
-        deadline: newDeadline,
-      })
-      setShowAddModal(false)
-      setNewName('')
-      setNewType('savings')
-      setNewTargetAmount('')
-      setNewCurrentAmount('0')
-      setNewMonthlyContribution('')
-      setNewDeadline('')
-      await refreshGoals()
-    } finally {
-      setSavingGoal(false)
-    }
+  async function handleDelete(id: number) {
+    await deleteGoal(id)
+    await refreshAll()
   }
 
   const totalTargeted = goals.reduce((s, g) => s + g.targetAmount, 0)
   const totalSaved = goals.reduce((s, g) => s + g.currentAmount, 0)
-  const overallProgress = totalTargeted > 0 ? (totalSaved / totalTargeted) * 100 : 0
+  const totalWeekly = goals.reduce((s, g) => s + g.weeklyContribution, 0)
+  const overallProgress = totalTargeted > 0 ? Math.min(100, (totalSaved / totalTargeted) * 100) : 0
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 animate-fade-in-up">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Goals</h1>
-          <p className="text-sm text-muted-foreground mt-1">Track your progress and plan your financial future</p>
+          <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2.5">
+            <Target className="w-6 h-6 text-primary" />
+            Goals
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Set savings targets or credit card payoff goals linked directly to your card balances.
+          </p>
         </div>
         <button
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity active:scale-[0.98]"
+          onClick={() => {
+            setEditing(null)
+            setShowModal(true)
+          }}
+          className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity active:scale-[0.98]"
         >
           <Plus className="w-3.5 h-3.5" />
           New Goal
@@ -124,10 +105,13 @@ function GoalsPage() {
           <div>
             <h2 className="font-semibold text-sm mb-1">Overall Progress</h2>
             <p className="text-xs text-muted-foreground">
-              {formatCurrency(totalSaved)} saved toward {formatCurrency(totalTargeted)} across {goals.length} goals
+              {formatCurrency(totalSaved)} completed of {formatCurrency(totalTargeted)} across {goals.length} goal
+              {goals.length === 1 ? '' : 's'} &middot; {formatCurrency(totalWeekly)}/wk target
             </p>
           </div>
-          <span className="text-2xl font-bold text-primary tabular-nums">{overallProgress.toFixed(1)}%</span>
+          <span className="text-2xl font-bold font-mono text-primary tabular-nums">
+            {overallProgress.toFixed(1)}%
+          </span>
         </div>
         <div className="w-full h-3 bg-secondary rounded-full overflow-hidden">
           <div
@@ -141,7 +125,10 @@ function GoalsPage() {
       </div>
 
       {loading && (
-        <div className="text-sm text-muted-foreground">Loading goals...</div>
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          Loading goals...
+        </div>
       )}
       {error && (
         <div className="rounded-xl border border-coral/30 bg-coral/5 px-4 py-3 text-xs text-coral">
@@ -149,207 +136,154 @@ function GoalsPage() {
         </div>
       )}
 
-      {/* Goal cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {goals.map((goal, i) => (
-          <GoalCard key={goal.id} goal={goal} index={i} />
+          <GoalCard
+            key={goal.id}
+            goal={goal}
+            index={i}
+            onEdit={() => {
+              setEditing(goal)
+              setShowModal(true)
+            }}
+            onDelete={() => void handleDelete(goal.id)}
+          />
         ))}
       </div>
+
       {!loading && goals.length === 0 && (
-        <div className="rounded-2xl border border-border bg-card p-5 text-sm text-muted-foreground">
-          No goals yet. Create one to start your monthly savings plan.
+        <div className="rounded-2xl border border-dashed border-border bg-card p-10 text-center">
+          <Target className="w-8 h-8 text-muted-foreground/35 mx-auto mb-3" />
+          <p className="text-sm font-medium">No goals yet</p>
+          <p className="text-xs text-muted-foreground mt-1">
+            Add an emergency fund, vacation goal, or a credit card payoff goal linked to your cards.
+          </p>
         </div>
       )}
 
-      {/* Coaching section */}
-      <div className="bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-6">
-        <div className="flex items-center gap-2 mb-4">
-          <Zap className="w-4 h-4 text-amber-accent" />
-          <h2 className="font-semibold text-sm">Recommendations</h2>
-        </div>
-        <div className="space-y-3">
-          <RecommendationItem
-            icon={<PiggyBank className="w-4 h-4 text-primary" />}
-            title="Boost your Emergency Fund"
-            description="Increase your monthly contribution by $100 to reach your goal 6 weeks earlier. Redirect savings from reduced dining out."
-          />
-          <RecommendationItem
-            icon={<CreditCard className="w-4 h-4 text-coral" />}
-            title="Accelerate credit card payoff"
-            description="Paying $500/month instead of $400 saves you $180 in interest and pays it off 2 months sooner."
-          />
-          <RecommendationItem
-            icon={<Target className="w-4 h-4 text-amber-accent" />}
-            title="Vacation fund needs attention"
-            description="You need $340/month to reach your summer vacation goal on time. Consider setting up automatic transfers."
-          />
-        </div>
-      </div>
-
-      {/* Add goal modal */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setShowAddModal(false)} />
-          <div className="relative bg-card border border-border rounded-2xl p-6 w-full max-w-md animate-fade-in-up">
-            <div className="flex items-center justify-between mb-5">
-              <h2 className="font-semibold">Create New Goal</h2>
-              <button onClick={() => setShowAddModal(false)} className="text-muted-foreground hover:text-foreground">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-4">
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1.5">Goal Name</label>
-                <input
-                  type="text"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g., New Car Down Payment"
-                  className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1.5">Type</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => setNewType('savings')}
-                    className={`p-3 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
-                      newType === 'savings'
-                        ? 'border-2 border-primary bg-primary/5'
-                        : 'border border-border bg-secondary/30 text-muted-foreground hover:border-primary/30'
-                    }`}
-                  >
-                    <PiggyBank className="w-4 h-4 text-primary" />
-                    Savings
-                  </button>
-                  <button
-                    onClick={() => setNewType('debt_payoff')}
-                    className={`p-3 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
-                      newType === 'debt_payoff'
-                        ? 'border-2 border-primary bg-primary/5'
-                        : 'border border-border bg-secondary/30 text-muted-foreground hover:border-primary/30'
-                    }`}
-                  >
-                    <CreditCard className="w-4 h-4" />
-                    Debt Payoff
-                  </button>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground block mb-1.5">Target Amount</label>
-                  <input
-                    type="number"
-                    placeholder="5,000"
-                    value={newTargetAmount}
-                    onChange={(e) => setNewTargetAmount(e.target.value)}
-                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground block mb-1.5">Current Amount</label>
-                  <input
-                    type="number"
-                    placeholder="0"
-                    value={newCurrentAmount}
-                    onChange={(e) => setNewCurrentAmount(e.target.value)}
-                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground block mb-1.5">Monthly Contribution</label>
-                  <input
-                    type="number"
-                    placeholder="500"
-                    value={newMonthlyContribution}
-                    onChange={(e) => setNewMonthlyContribution(e.target.value)}
-                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
-                  />
-                </div>
-                <div />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1.5">Target Date</label>
-                <input
-                  type="date"
-                  value={newDeadline}
-                  onChange={(e) => setNewDeadline(e.target.value)}
-                  className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
-                />
-              </div>
-              <button
-                onClick={() => void handleCreateGoal()}
-                disabled={savingGoal}
-                className="w-full bg-primary text-primary-foreground py-3 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity disabled:opacity-50"
-              >
-                {savingGoal ? 'Creating...' : 'Create Goal'}
-              </button>
-            </div>
-          </div>
-        </div>
+      {showModal && (
+        <GoalModal
+          initial={editing}
+          creditCards={creditCards}
+          onClose={() => {
+            setShowModal(false)
+            setEditing(null)
+          }}
+          onSaved={async () => {
+            setShowModal(false)
+            setEditing(null)
+            await refreshAll()
+          }}
+        />
       )}
     </div>
   )
 }
 
-function GoalCard({ goal, index }: { goal: Goal; index: number }) {
-  const progress = (goal.currentAmount / goal.targetAmount) * 100
-  const remaining = goal.targetAmount - goal.currentAmount
-  const deadline = new Date(goal.deadline)
-  const now = new Date('2026-02-22')
-  const monthsLeft = Math.max(0,
-    (deadline.getFullYear() - now.getFullYear()) * 12 + deadline.getMonth() - now.getMonth()
-  )
-  const neededMonthly = monthsLeft > 0 ? remaining / monthsLeft : remaining
-
+function GoalCard({
+  goal,
+  index,
+  onEdit,
+  onDelete,
+}: {
+  goal: AppGoal
+  index: number
+  onEdit: () => void
+  onDelete: () => void
+}) {
   const isDebt = goal.type === 'debt_payoff'
-  const StatusIcon = goal.status === 'on_track' ? CheckCircle2 :
-    goal.status === 'ahead' ? TrendingUp : AlertTriangle
+  const isLinked = isDebt && goal.debtScope !== 'custom'
+  const progress = goal.targetAmount > 0 ? Math.min(100, (goal.currentAmount / goal.targetAmount) * 100) : 0
+  const remaining = isLinked
+    ? Math.max(0, goal.currentDebtOwed ?? 0)
+    : Math.max(0, goal.targetAmount - goal.currentAmount)
+  const weeksLeft = goal.deadline
+    ? Math.max(0, Math.ceil((new Date(`${goal.deadline}T00:00:00Z`).getTime() - Date.now()) / (1000 * 60 * 60 * 24 * 7)))
+    : null
+  const neededWeekly = weeksLeft !== null && weeksLeft > 0 ? remaining / weeksLeft : null
+
+  const StatusIcon =
+    goal.status === 'on_track' ? CheckCircle2 : goal.status === 'ahead' ? TrendingUp : AlertTriangle
 
   return (
-    <div className={`animate-fade-in-up stagger-${index + 2} bg-card rounded-2xl border border-border p-5 sm:p-6`}>
-      <div className="flex items-start justify-between mb-4">
-        <div className="flex items-center gap-3">
-          <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-            isDebt ? 'bg-coral/10' : 'bg-primary/10'
-          }`}>
+    <div className={`animate-fade-in-up stagger-${Math.min(index + 2, 8)} bg-card rounded-2xl border border-border p-5 sm:p-6`}>
+      <div className="flex items-start justify-between gap-2 mb-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              isDebt ? 'bg-coral/10' : 'bg-primary/10'
+            }`}
+          >
             {isDebt ? (
-              <CreditCard className={`w-5 h-5 text-coral`} />
+              <CreditCard className="w-5 h-5 text-coral" />
             ) : (
-              <PiggyBank className={`w-5 h-5 text-primary`} />
+              <PiggyBank className="w-5 h-5 text-primary" />
             )}
           </div>
-          <div>
-            <h3 className="font-semibold text-sm">{goal.name}</h3>
-            <p className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
-              <Calendar className="w-3 h-3" />
-              {monthsLeft} months remaining
-            </p>
+          <div className="min-w-0">
+            <h3 className="font-semibold text-sm truncate">{goal.name}</h3>
+            <div className="flex flex-wrap items-center gap-2 mt-0.5">
+              {isLinked && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-coral/10 text-coral px-1.5 py-0.5 text-[10px] font-semibold">
+                  <Link2 className="w-2.5 h-2.5" />
+                  {goal.debtScope === 'all_credit_cards'
+                    ? 'All Credit Cards'
+                    : goal.linkedAccountName ?? 'Linked Card'}
+                </span>
+              )}
+              <p className="text-xs text-muted-foreground flex items-center gap-1">
+                <Calendar className="w-3 h-3" />
+                {goal.deadline ? `Target ${formatFullDate(goal.deadline)} (${weeksLeft} wk left)` : 'No target date'}
+              </p>
+            </div>
           </div>
         </div>
-        <div className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold ${
-          goal.status === 'on_track' ? 'bg-primary/10 text-primary' :
-          goal.status === 'ahead' ? 'bg-primary/10 text-primary' :
-          'bg-amber-accent/10 text-amber-accent'
-        }`}>
-          <StatusIcon className="w-3 h-3" />
-          {goal.status === 'on_track' ? 'On Track' : goal.status === 'ahead' ? 'Ahead' : 'Behind'}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div
+            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold ${
+              goal.status === 'behind'
+                ? 'bg-amber-accent/10 text-amber-accent'
+                : 'bg-primary/10 text-primary'
+            }`}
+          >
+            <StatusIcon className="w-3 h-3" />
+            {goal.status === 'on_track' ? 'On Track' : goal.status === 'ahead' ? 'Ahead' : 'Behind'}
+          </div>
+          <button
+            onClick={onEdit}
+            className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors"
+            title="Edit goal"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={onDelete}
+            className="p-1.5 rounded-lg text-muted-foreground hover:text-coral hover:bg-coral/10 transition-colors"
+            title="Delete goal"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
-      {/* Progress */}
       <div className="mb-4">
         <div className="flex items-end justify-between mb-2">
-          <span className="text-xl font-bold tabular-nums">{formatCurrency(goal.currentAmount)}</span>
-          <span className="text-xs text-muted-foreground">of {formatCurrency(goal.targetAmount)}</span>
+          <div>
+            <span className="text-xl font-bold font-mono tabular-nums">{formatCurrency(goal.currentAmount)}</span>
+            <span className="text-[11px] text-muted-foreground ml-1.5">
+              {isDebt ? 'paid off' : 'saved'}
+            </span>
+          </div>
+          <span className="text-xs text-muted-foreground font-mono">
+            {isLinked ? 'from ' : 'of '}
+            {formatCurrency(goal.targetAmount)}
+          </span>
         </div>
         <div className="w-full h-2.5 bg-secondary rounded-full overflow-hidden">
           <div
             className="h-full rounded-full animate-grow-width"
             style={{
-              width: `${Math.min(progress, 100)}%`,
+              width: `${progress}%`,
               background: isDebt
                 ? 'linear-gradient(90deg, #f87171, #fb923c)'
                 : 'linear-gradient(90deg, oklch(0.74 0.18 163), oklch(0.72 0.15 185))',
@@ -358,31 +292,48 @@ function GoalCard({ goal, index }: { goal: Goal; index: number }) {
         </div>
         <div className="flex justify-between mt-1.5">
           <span className="text-[10px] text-muted-foreground">{progress.toFixed(1)}% complete</span>
-          <span className="text-[10px] text-muted-foreground">{formatCurrency(remaining)} to go</span>
-        </div>
-      </div>
-
-      {/* Stats */}
-      <div className="grid grid-cols-2 gap-3 p-3 bg-secondary/30 rounded-xl">
-        <div>
-          <span className="text-[10px] text-muted-foreground block">Monthly contribution</span>
-          <span className="text-sm font-semibold">{formatCurrency(goal.monthlyContribution)}</span>
-        </div>
-        <div>
-          <span className="text-[10px] text-muted-foreground block">Needed/month</span>
-          <span className={`text-sm font-semibold ${neededMonthly > goal.monthlyContribution ? 'text-amber-accent' : 'text-primary'}`}>
-            {formatCurrency(neededMonthly)}
+          <span className="text-[10px] text-muted-foreground font-mono">
+            {formatCurrency(remaining)} {isLinked ? 'still owed' : 'to go'}
           </span>
         </div>
       </div>
 
-      {goal.status === 'behind' && (
+      <div className="grid grid-cols-2 gap-3 p-3 bg-secondary/30 rounded-xl">
+        <div>
+          <span className="text-[10px] text-muted-foreground block">Weekly target</span>
+          <span className="text-sm font-semibold font-mono">{formatCurrency(goal.weeklyContribution)}</span>
+          <span className="text-[10px] text-muted-foreground block">
+            ~{formatCurrency(goal.monthlyContribution)}/mo
+          </span>
+        </div>
+        <div>
+          <span className="text-[10px] text-muted-foreground block">Needed/week</span>
+          <span
+            className={`text-sm font-semibold font-mono ${
+              neededWeekly !== null && neededWeekly > goal.weeklyContribution
+                ? 'text-amber-accent'
+                : 'text-primary'
+            }`}
+          >
+            {neededWeekly !== null ? formatCurrency(neededWeekly) : '—'}
+          </span>
+        </div>
+      </div>
+
+      {isLinked && (
+        <p className="text-[11px] text-muted-foreground mt-3">
+          Automatically updates whenever you change your credit card balance in{' '}
+          <Link to="/accounts" className="text-primary hover:underline">Accounts</Link> or{' '}
+          <Link to="/check-in" className="text-primary hover:underline">Weekly Check-In</Link>.
+        </p>
+      )}
+
+      {neededWeekly !== null && neededWeekly > goal.weeklyContribution && remaining > 0 && (
         <div className="mt-3 p-3 bg-amber-accent/5 border border-amber-accent/15 rounded-xl">
           <p className="text-xs text-amber-accent flex items-start gap-2">
             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
             <span>
-              You need to increase your monthly contribution by{' '}
-              <strong>{formatCurrency(neededMonthly - goal.monthlyContribution)}</strong> to reach this goal on time.
+              Add <strong>{formatCurrency(neededWeekly - goal.weeklyContribution)}/week</strong> more to hit this target on time.
             </span>
           </p>
         </div>
@@ -391,21 +342,309 @@ function GoalCard({ goal, index }: { goal: Goal; index: number }) {
   )
 }
 
-function RecommendationItem({ icon, title, description }: {
-  icon: React.ReactNode
-  title: string
-  description: string
+function GoalModal({
+  initial,
+  creditCards,
+  onClose,
+  onSaved,
+}: {
+  initial: AppGoal | null
+  creditCards: AppAccount[]
+  onClose: () => void
+  onSaved: () => Promise<void>
 }) {
+  const [name, setName] = useState(initial?.name ?? '')
+  const [type, setType] = useState<GoalType>(initial?.type ?? 'savings')
+  const [debtScope, setDebtScope] = useState<GoalDebtScope>(initial?.debtScope ?? (creditCards.length > 0 ? 'account' : 'custom'))
+  const [linkedAccountId, setLinkedAccountId] = useState<string>(
+    initial?.linkedAccountId ? String(initial.linkedAccountId) : creditCards[0] ? String(creditCards[0].id) : '',
+  )
+  const [targetAmount, setTargetAmount] = useState(initial ? String(initial.targetAmount) : '')
+  const [currentAmount, setCurrentAmount] = useState(initial ? String(initial.currentAmount) : '0')
+  const [weeklyContribution, setWeeklyContribution] = useState(
+    initial ? String(initial.weeklyContribution) : '',
+  )
+  const [deadline, setDeadline] = useState(initial?.deadline ?? '')
+  const [formError, setFormError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  const allCardsBalance = creditCards.reduce((sum, c) => sum + Math.max(0, c.balance), 0)
+  const selectedCard = creditCards.find((c) => String(c.id) === linkedAccountId) ?? null
+  const isLinkedDebt = type === 'debt_payoff' && debtScope !== 'custom'
+
+  function selectScope(nextScope: GoalDebtScope) {
+    setDebtScope(nextScope)
+    setFormError(null)
+    if (nextScope === 'account' && selectedCard) {
+      if (!name.trim()) setName(`Pay off ${selectedCard.name}`)
+      setTargetAmount(String(selectedCard.balance))
+    } else if (nextScope === 'all_credit_cards') {
+      if (!name.trim()) setName('Pay off all credit cards')
+      setTargetAmount(String(allCardsBalance))
+    }
+  }
+
+  async function handleSubmit() {
+    if (!name.trim()) {
+      setFormError('Please enter a goal name.')
+      return
+    }
+    if (type === 'debt_payoff' && debtScope === 'account' && !linkedAccountId) {
+      setFormError('Select a credit card account or switch to Custom amount.')
+      return
+    }
+
+    const parsedTarget = Number(targetAmount || '0')
+    if (!isLinkedDebt && (!Number.isFinite(parsedTarget) || parsedTarget <= 0)) {
+      setFormError('Enter a target amount greater than 0.')
+      return
+    }
+
+    setFormError(null)
+    setSaving(true)
+    try {
+      const payload = {
+        name: name.trim(),
+        type,
+        debtScope: type === 'debt_payoff' ? debtScope : 'custom' as GoalDebtScope,
+        linkedAccountId: type === 'debt_payoff' && debtScope === 'account' ? Number(linkedAccountId) : null,
+        targetAmount: parsedTarget,
+        currentAmount: isLinkedDebt ? undefined : Math.max(0, Number(currentAmount || '0')),
+        weeklyContribution: Math.max(0, Number(weeklyContribution || '0')),
+        deadline: deadline || null,
+      }
+      if (initial) {
+        await updateGoal(initial.id, payload)
+      } else {
+        await createGoal(payload)
+      }
+      await onSaved()
+    } catch (err: any) {
+      setFormError(String(err?.response?.data?.error ?? err?.message ?? err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return (
-    <div className="flex items-start gap-3 p-3 rounded-xl hover:bg-secondary/30 transition-colors group cursor-pointer">
-      <div className="w-8 h-8 rounded-lg bg-secondary/60 flex items-center justify-center shrink-0 mt-0.5">
-        {icon}
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/60 backdrop-blur-xs" onClick={onClose} />
+      <div className="relative bg-card border border-border rounded-2xl p-6 w-full max-w-md max-h-[90vh] overflow-y-auto animate-fade-in-up">
+        <div className="flex items-center justify-between mb-5">
+          <h2 className="font-bold">{initial ? 'Edit Goal' : 'Create New Goal'}</h2>
+          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setType('savings')
+                setFormError(null)
+              }}
+              className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+                type === 'savings'
+                  ? 'border-2 border-primary bg-primary/10 text-primary'
+                  : 'border border-border bg-secondary/30 text-muted-foreground'
+              }`}
+            >
+              <PiggyBank className="w-4 h-4" />
+              Savings
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setType('debt_payoff')
+                setFormError(null)
+              }}
+              className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+                type === 'debt_payoff'
+                  ? 'border-2 border-coral bg-coral/10 text-coral'
+                  : 'border border-border bg-secondary/30 text-muted-foreground'
+              }`}
+            >
+              <CreditCard className="w-4 h-4" />
+              Debt Payoff
+            </button>
+          </div>
+
+          {type === 'debt_payoff' && (
+            <div className="space-y-3 rounded-xl border border-border bg-secondary/20 p-3.5">
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                Track payoff against
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => selectScope('account')}
+                  className={`flex flex-col items-center gap-1 py-2.5 px-2 rounded-lg text-[11px] font-semibold border transition-all ${
+                    debtScope === 'account'
+                      ? 'border-coral bg-coral/12 text-coral'
+                      : 'border-border bg-background/50 text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  One Card
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectScope('all_credit_cards')}
+                  className={`flex flex-col items-center gap-1 py-2.5 px-2 rounded-lg text-[11px] font-semibold border transition-all ${
+                    debtScope === 'all_credit_cards'
+                      ? 'border-coral bg-coral/12 text-coral'
+                      : 'border-border bg-background/50 text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  All Cards
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectScope('custom')}
+                  className={`flex flex-col items-center gap-1 py-2.5 px-2 rounded-lg text-[11px] font-semibold border transition-all ${
+                    debtScope === 'custom'
+                      ? 'border-coral bg-coral/12 text-coral'
+                      : 'border-border bg-background/50 text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  Custom
+                </button>
+              </div>
+
+              {debtScope === 'account' && (
+                creditCards.length === 0 ? (
+                  <p className="text-[11px] text-amber-accent">
+                    No credit card accounts yet. Add one in{' '}
+                    <Link to="/accounts" className="underline">Accounts</Link> or pick Custom amount.
+                  </p>
+                ) : (
+                  <div>
+                    <label className="text-[11px] text-muted-foreground block mb-1">Credit Card Account</label>
+                    <select
+                      value={linkedAccountId}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setLinkedAccountId(val)
+                        const card = creditCards.find((c) => String(c.id) === val)
+                        if (card && !initial) {
+                          setTargetAmount(String(card.balance))
+                        }
+                      }}
+                      className="w-full bg-background/70 border border-border rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                    >
+                      {creditCards.map((card) => (
+                        <option key={card.id} value={String(card.id)}>
+                          {card.name} — {formatCurrency(card.balance)} owed
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )
+              )}
+
+              {debtScope === 'all_credit_cards' && (
+                <div className="flex items-center justify-between text-xs bg-background/50 border border-border rounded-lg px-3 py-2">
+                  <span className="text-muted-foreground">
+                    Combined balance ({creditCards.length} card{creditCards.length === 1 ? '' : 's'})
+                  </span>
+                  <span className="font-mono font-bold text-coral">{formatCurrency(allCardsBalance)}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div>
+            <label className="text-xs font-medium text-muted-foreground block mb-1.5">Goal Name</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={type === 'debt_payoff' ? 'e.g., Pay off Visa' : 'e.g., Emergency Fund'}
+              className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+              autoFocus
+            />
+          </div>
+
+          <div className={`grid gap-3 ${isLinkedDebt ? 'grid-cols-1' : 'grid-cols-2'}`}>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1.5">
+                {isLinkedDebt ? 'Starting Balance to Pay Off' : 'Target Amount'}
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder={isLinkedDebt ? 'Uses current card balance' : '10000'}
+                value={targetAmount}
+                onChange={(e) => setTargetAmount(e.target.value)}
+                className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm font-mono tabular-nums outline-none focus:ring-2 focus:ring-primary/30"
+              />
+              {isLinkedDebt && (
+                <p className="text-[10px] text-muted-foreground mt-1">
+                  Leave blank to start from today’s balance. Paid off = starting balance minus what you owe now.
+                </p>
+              )}
+            </div>
+            {!isLinkedDebt && (
+              <div>
+                <label className="text-xs font-medium text-muted-foreground block mb-1.5">
+                  {type === 'debt_payoff' ? 'Paid Off So Far' : 'Current Saved'}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="0"
+                  value={currentAmount}
+                  onChange={(e) => setCurrentAmount(e.target.value)}
+                  className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm font-mono tabular-nums outline-none focus:ring-2 focus:ring-primary/30"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1.5">Weekly Target</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="100"
+                value={weeklyContribution}
+                onChange={(e) => setWeeklyContribution(e.target.value)}
+                className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm font-mono tabular-nums outline-none focus:ring-2 focus:ring-primary/30"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1.5">
+                Target Date (optional)
+              </label>
+              <input
+                type="date"
+                value={deadline}
+                onChange={(e) => setDeadline(e.target.value)}
+                className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+              />
+            </div>
+          </div>
+
+          {formError && <p className="text-xs text-coral">{formError}</p>}
+
+          <button
+            type="button"
+            onClick={() => void handleSubmit()}
+            disabled={saving}
+            className="w-full bg-primary text-primary-foreground py-3 rounded-xl font-bold text-sm hover:opacity-90 transition-opacity disabled:opacity-40"
+          >
+            {saving ? 'Saving...' : initial ? 'Save Changes' : 'Create Goal'}
+          </button>
+        </div>
       </div>
-      <div className="flex-1">
-        <p className="text-xs font-semibold mb-0.5">{title}</p>
-        <p className="text-xs text-muted-foreground leading-relaxed">{description}</p>
-      </div>
-      <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity mt-1 shrink-0" />
     </div>
   )
 }

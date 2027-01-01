@@ -1,347 +1,495 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useEffect, useMemo, useState } from 'react'
 import {
+  ClipboardCheck,
   TrendingUp,
-  TrendingDown,
-  DollarSign,
-  PiggyBank,
-  Wallet,
+  Landmark,
+  CreditCard,
+  Target,
+  Repeat,
   AlertTriangle,
   CheckCircle2,
   Info,
-  ArrowUpRight,
-  ArrowDownRight,
-  ChevronRight,
   Lightbulb,
+  ChevronRight,
   Loader2,
+  ArrowRight,
+  Calendar,
 } from 'lucide-react'
 import {
-  formatCurrency,
-  formatDate,
-} from '../../lib/mock-data'
-import {
-  fetchCategoryBreakdown,
+  fetchHistory,
   fetchInsights,
-  fetchMonthlyHistory,
   fetchOverview,
-  fetchTransactions,
+  type CheckinItemDiff,
+  type HistoryPoint,
+  type Insight,
+  type OverviewResponse,
 } from '../../api'
+import { DeltaPill } from '../../components/DeltaPill'
+import { formatCurrency, formatFullDate, formatRelativeDays, formatShortDate } from '../../lib/format'
 
 export const Route = createFileRoute('/_app/dashboard')({
   component: DashboardPage,
 })
 
 function DashboardPage() {
-  const [overview, setOverview] = useState({ income: 0, spending: 0, savingsRate: 0, netWorth: 0 })
-  const [categories, setCategories] = useState<Array<{ name: string; amount: number; percentage: number }>>([])
-  const [recentTransactions, setRecentTransactions] = useState<Array<{
-    id: string
-    date: string
-    description: string
-    amount: number
-    category: string
-    isLargeExpense?: boolean
-  }>>([])
-  const [topInsights, setTopInsights] = useState<Array<{
-    id: string
-    type: 'alert' | 'warning' | 'success' | 'info'
-    title: string
-    description: string
-  }>>([])
-  const [history, setHistory] = useState<Array<{ month: string; income: number; spending: number }>>([])
+  const [overview, setOverview] = useState<OverviewResponse | null>(null)
+  const [history, setHistory] = useState<HistoryPoint[]>([])
+  const [insights, setInsights] = useState<Insight[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    async function loadData() {
+    async function load() {
       setLoading(true)
       setError(null)
       try {
-        const [overviewData, categoryData, txData, insightData, historyData] = await Promise.all([
+        const [ov, hist, ins] = await Promise.all([
           fetchOverview(),
-          fetchCategoryBreakdown(),
-          fetchTransactions({ limit: 8 }),
+          fetchHistory(12),
           fetchInsights(),
-          fetchMonthlyHistory(6),
         ])
-
-        setOverview({
-          income: Number(overviewData?.income ?? 0),
-          spending: Number(overviewData?.spending ?? 0),
-          savingsRate: Number(overviewData?.savingsRate ?? 0),
-          netWorth: Number(overviewData?.netWorth ?? 0),
-        })
-        setCategories((categoryData ?? []).slice(0, 8))
-        setRecentTransactions((txData?.transactions ?? []).slice(0, 8))
-        setTopInsights((insightData ?? []).slice(0, 3))
-        setHistory(historyData ?? [])
+        setOverview(ov)
+        setHistory(hist)
+        setInsights(ins.slice(0, 4))
       } catch (err: any) {
-        setError(String(err?.message ?? err))
+        setError(String(err?.response?.data?.error ?? err?.message ?? err))
       } finally {
         setLoading(false)
       }
     }
-
-    void loadData()
+    void load()
   }, [])
 
-  const maxHistoryValue = useMemo(
-    () => Math.max(1, ...history.map((h) => Math.max(h.income, h.spending))),
-    [history],
-  )
+  const comparison = overview?.comparison ?? null
+  const latest = overview?.latestCheckin ?? null
+  const goalsPct =
+    overview && overview.totalGoalsTarget > 0
+      ? Math.min(100, (overview.totalGoalsCurrent / overview.totalGoalsTarget) * 100)
+      : 0
 
-  const chartColors = ['#34d399', '#f87171', '#fbbf24', '#818cf8', '#22d3ee', '#fb7185']
+  const topMovers = useMemo(() => {
+    if (!comparison) return []
+    const all: Array<CheckinItemDiff & { invert?: boolean }> = [
+      ...comparison.items.bankAccounts.map((i) => ({ ...i, invert: false })),
+      ...comparison.items.debts.map((i) => ({ ...i, invert: true })),
+      ...comparison.items.goals.map((i) => ({ ...i, invert: false })),
+      ...comparison.items.subscriptions.map((i) => ({ ...i, invert: true })),
+    ]
+    return all
+      .filter((i) => i.status === 'new' || (i.delta !== null && Math.abs(i.delta) >= 0.01))
+      .sort((a, b) => Math.abs(b.delta ?? b.currentAmount) - Math.abs(a.delta ?? a.currentAmount))
+      .slice(0, 7)
+  }, [comparison])
+
+  if (loading) {
+    return (
+      <div className="flex items-center gap-2 text-sm text-muted-foreground py-12">
+        <Loader2 className="w-4 h-4 animate-spin" />
+        Loading your weekly ledger...
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 animate-fade-in-up">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 animate-fade-in-up">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
-          <p className="text-sm text-muted-foreground mt-1">Overview from your manual entries</p>
+          <p className="text-sm text-muted-foreground mt-1">
+            {latest
+              ? `Latest snapshot: ${formatFullDate(latest.checkinDate)}${
+                  comparison ? ` · Compared vs ${formatFullDate(comparison.previousCheckinDate)}` : ''
+                }`
+              : 'Your manual weekly spending & balance overview'}
+          </p>
         </div>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <div className="w-1.5 h-1.5 rounded-full bg-primary animate-glow-pulse" />
-          Updated just now
-        </div>
+
+        <Link
+          to="/check-in"
+          className="inline-flex items-center justify-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-xl text-xs font-bold hover:opacity-90 transition-all active:scale-[0.98] self-start sm:self-auto"
+        >
+          <ClipboardCheck className="w-4 h-4" />
+          {overview?.hasCurrentWeekCheckin ? 'Log Another Check-In' : 'Do Weekly Check-In'}
+        </Link>
       </div>
 
-      {loading && (
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          Loading dashboard data...
-        </div>
-      )}
       {error && (
         <div className="rounded-xl border border-coral/30 bg-coral/5 px-4 py-3 text-xs text-coral">
           {error}
         </div>
       )}
 
-      {/* Stats row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <StatCard
-          label="Income"
-          value={formatCurrency(overview.income)}
-          icon={<DollarSign className="w-4 h-4" />}
-          trend={null}
-          color="emerald"
-          delay={0}
-        />
-        <StatCard
-          label="Spending"
-          value={formatCurrency(overview.spending)}
-          icon={<Wallet className="w-4 h-4" />}
-          trend={{ value: -4.2, label: 'vs last month' }}
-          color="coral"
+      {/* Weekly Cadence Banner */}
+      {overview && !overview.hasCurrentWeekCheckin && (
+        <div className="rounded-2xl border border-amber-accent/30 bg-amber-accent/[0.06] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-fade-in-up stagger-1">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-accent/15 flex items-center justify-center shrink-0">
+              <Calendar className="w-4.5 h-4.5 text-amber-accent" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-foreground">
+                {overview.checkinCount === 0
+                  ? 'Ready to start your weekly tracking?'
+                  : `Weekly check-in due for week of ${formatShortDate(overview.currentWeekStart)}`}
+              </p>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {overview.checkinCount === 0
+                  ? 'Log your pay, bank balances, debt, savings goals, and subscriptions once to establish your baseline.'
+                  : `Your last entry was ${overview.daysSinceLastCheckin ?? 0} day${
+                      overview.daysSinceLastCheckin === 1 ? '' : 's'
+                    } ago. Update this week’s amounts to see what changed.`}
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/check-in"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-accent hover:opacity-80 shrink-0"
+          >
+            Start Check-In <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+      )}
+
+      {/* Top KPI Grid with Week-over-Week Deltas */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+        <KpiCard
+          label="Net Worth"
+          value={formatCurrency(overview?.netWorth ?? 0)}
+          icon={<TrendingUp className="w-4 h-4 text-primary" />}
+          iconBg="bg-primary/12"
+          delta={comparison?.netWorthDelta}
+          pct={comparison?.netWorthPct}
+          subtitle={comparison ? `vs ${formatShortDate(comparison.previousCheckinDate)}` : 'Bank cash minus debt'}
           delay={1}
         />
-        <StatCard
-          label="Savings Rate"
-          value={`${overview.savingsRate}%`}
-          icon={<PiggyBank className="w-4 h-4" />}
-          trend={{ value: 3.1, label: 'vs last month' }}
-          color="emerald"
+        <KpiCard
+          label="Bank Accounts"
+          value={formatCurrency(overview?.totalAssets ?? 0)}
+          icon={<Landmark className="w-4 h-4 text-primary" />}
+          iconBg="bg-primary/12"
+          delta={comparison?.bankBalanceDelta}
+          pct={comparison?.bankBalancePct}
+          subtitle={
+            comparison
+              ? `vs ${formatShortDate(comparison.previousCheckinDate)}`
+              : `${overview?.accountsCount ?? 0} tracked account${overview?.accountsCount === 1 ? '' : 's'}`
+          }
           delay={2}
         />
-        <StatCard
-          label="Net Worth"
-          value={formatCurrency(overview.netWorth)}
-          icon={<TrendingUp className="w-4 h-4" />}
-          trend={{ value: 2.8, label: 'vs last month' }}
-          color="amber"
+        <KpiCard
+          label="Current Debt"
+          value={formatCurrency(overview?.totalDebt ?? 0)}
+          valueClass="text-coral"
+          icon={<CreditCard className="w-4 h-4 text-coral" />}
+          iconBg="bg-coral/12"
+          delta={comparison?.debtDelta}
+          pct={comparison?.debtPct}
+          invertSentiment
+          subtitle={comparison ? `vs ${formatShortDate(comparison.previousCheckinDate)}` : 'Credit cards & loans'}
           delay={3}
+        />
+        <KpiCard
+          label="Pay Pace"
+          value={formatCurrency(overview?.paySettings.weeklyPayEquivalent ?? 0)}
+          suffix="/wk"
+          icon={<Repeat className="w-4 h-4 text-amber-accent" />}
+          iconBg="bg-amber-accent/12"
+          subtitle={
+            overview?.paySettings.payAmount
+              ? `${formatCurrency(overview.paySettings.payAmount)} ${overview.paySettings.payFrequency}`
+              : 'Set pay in Weekly Check-In'
+          }
+          delay={4}
         />
       </div>
 
-      {/* Main grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
-        {/* Monthly Income vs Spending chart */}
-        <div className="lg:col-span-2 bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-4">
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="font-semibold text-sm">Income vs Spending</h2>
-            <div className="flex items-center gap-4 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1.5">
-                <div className="w-2.5 h-2.5 rounded-sm bg-primary/60" />
-                Income
-              </span>
-              <span className="flex items-center gap-1.5">
-                <div className="w-2.5 h-2.5 rounded-sm bg-coral/60" />
-                Spending
-              </span>
+      {/* Week-over-Week Comparison Hero + Spending Estimate */}
+      {comparison && latest && (
+        <div className="bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
+            <div>
+              <h2 className="font-bold text-sm">Latest Week-over-Week Breakdown</h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {formatFullDate(comparison.previousCheckinDate)} &rarr; {formatFullDate(latest.checkinDate)} ({comparison.daysBetween} days)
+              </p>
             </div>
+            <Link
+              to="/check-in"
+              className="text-xs font-semibold text-primary hover:underline flex items-center gap-1"
+            >
+              Full history <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
 
-          {/* Bar chart */}
-          <div className="flex items-end gap-2 sm:gap-3 h-44">
-            {history.map((month) => (
-              <div key={month.month} className="flex-1 flex flex-col items-center gap-1">
-                <div className="w-full flex gap-0.5 items-end h-36">
-                  <div className="flex-1 flex flex-col justify-end">
-                    <div
-                      className="w-full bg-primary/25 rounded-t-md animate-grow-width"
-                      style={{ height: `${(month.income / maxHistoryValue) * 100}%` }}
-                    />
-                  </div>
-                  <div className="flex-1 flex flex-col justify-end">
-                    <div
-                      className="w-full bg-coral/30 rounded-t-md animate-grow-width"
-                      style={{
-                        height: `${(month.spending / maxHistoryValue) * 100}%`,
-                        animationDelay: '200ms',
-                      }}
-                    />
-                  </div>
-                </div>
-                <span className="text-[10px] text-muted-foreground font-medium">{month.month}</span>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="rounded-xl bg-secondary/30 border border-border/70 p-4">
+              <p className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+                Pay Entered This Week
+              </p>
+              <p className="text-2xl font-bold font-mono tabular-nums text-primary mt-1.5">
+                {formatCurrency(comparison.payReceived)}
+              </p>
+              <p className="text-xs text-muted-foreground mt-1">
+                {latest.gotPaidThisWeek ? `${latest.payFrequency} paycheck logged` : 'Off-pay week'}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-secondary/30 border border-border/70 p-4">
+              <p className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+                Estimated Spending
+              </p>
+              <p className="text-2xl font-bold font-mono tabular-nums mt-1.5">
+                {formatCurrency(comparison.impliedSpending)}
+              </p>
+              <p className="text-xs text-muted-foreground mt-1">
+                Pay in ({formatCurrency(comparison.payReceived)}) &minus; &Delta; Net worth (
+                {formatCurrency(comparison.netWorthDelta, { signed: true })})
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-secondary/30 border border-border/70 p-4">
+              <p className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+                Goals Progress Change
+              </p>
+              <p className="text-2xl font-bold font-mono tabular-nums mt-1.5">
+                {formatCurrency(overview?.totalGoalsCurrent ?? 0)}
+              </p>
+              <div className="mt-1.5 flex items-center gap-2">
+                <DeltaPill delta={comparison.goalsCurrentDelta} compact />
+                <span className="text-[11px] text-muted-foreground">
+                  of {formatCurrency(overview?.totalGoalsTarget ?? 0)}
+                </span>
               </div>
-            ))}
+            </div>
           </div>
         </div>
+      )}
 
-        {/* Spending Breakdown */}
-        <div className="bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-5">
-          <h2 className="font-semibold text-sm mb-5">Spending Breakdown</h2>
-
-          {/* Donut representation */}
-          <div className="relative w-32 h-32 mx-auto mb-5">
-            <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
-              {(() => {
-                let cumulative = 0
-                return categories.map((cat) => {
-                  const dash = cat.percentage * 2.83
-                  const gap = 283 - dash
-                  const offset = cumulative * 2.83
-                  cumulative += cat.percentage
-                  return (
-                    <circle
-                      key={cat.name}
-                      cx="50" cy="50" r="42"
-                      fill="none"
-                      stroke={chartColors[categories.indexOf(cat) % chartColors.length]}
-                      strokeWidth="8"
-                      strokeDasharray={`${dash} ${gap}`}
-                      strokeDashoffset={-offset}
-                      strokeLinecap="round"
-                      className="opacity-80"
-                    />
-                  )
-                })
-              })()}
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-lg font-bold">{formatCurrency(overview.spending)}</span>
-              <span className="text-[10px] text-muted-foreground">total spent</span>
+      {/* Main Grid: Trend Chart + Biggest Changes */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
+        {/* Weekly Trend Chart */}
+        <div className="lg:col-span-2 bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
+            <div>
+              <h2 className="font-semibold text-sm">Weekly Trend</h2>
+              <p className="text-xs text-muted-foreground">Bank cash, debt, and net worth across check-ins</p>
+            </div>
+            <div className="flex items-center gap-4 text-[11px] text-muted-foreground">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-primary" />
+                Net Worth
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-chart-3" />
+                Bank Cash
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-coral" />
+                Debt
+              </span>
             </div>
           </div>
 
-          {/* Category list */}
-          <div className="space-y-2.5">
-            {categories.slice(0, 5).map((cat) => (
-              <div key={cat.name} className="flex items-center gap-3 text-xs">
-                <div
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: chartColors[categories.indexOf(cat) % chartColors.length] }}
-                />
-                <span className="flex-1 text-muted-foreground">{cat.name}</span>
-                <span className="font-medium">{formatCurrency(cat.amount)}</span>
-                {cat.trend !== 0 && (
-                  <span className={`flex items-center gap-0.5 ${cat.trend > 0 ? 'text-coral' : 'text-primary'}`}>
-                    {cat.trend > 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
-                    {Math.abs(cat.trend)}%
-                  </span>
-                )}
-              </div>
-            ))}
+          {history.length < 2 ? (
+            <div className="h-52 flex flex-col items-center justify-center text-center rounded-xl border border-dashed border-border bg-secondary/15 p-6">
+              <TrendingUp className="w-7 h-7 text-muted-foreground/40 mb-2" />
+              <p className="text-sm font-medium">
+                {history.length === 0 ? 'No snapshots yet' : 'Log one more week to draw your trend line'}
+              </p>
+              <p className="text-xs text-muted-foreground mt-1 max-w-sm">
+                Once you have two weekly check-ins, Spendful plots your bank balance, debt paydown, and net worth over time.
+              </p>
+            </div>
+          ) : (
+            <WeeklyTrendChart points={history} />
+          )}
+        </div>
+
+        {/* Biggest Week-over-Week Movers */}
+        <div className="bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-6">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-semibold text-sm">Week-over-Week Changes</h2>
+            <Link to="/check-in" className="text-xs text-primary font-medium hover:underline">
+              Details
+            </Link>
           </div>
+
+          {!comparison ? (
+            <div className="rounded-xl border border-dashed border-border bg-secondary/15 p-5 text-center text-xs text-muted-foreground">
+              Changes appear automatically after your second weekly check-in.
+            </div>
+          ) : topMovers.length === 0 ? (
+            <div className="rounded-xl bg-secondary/20 p-5 text-center text-xs text-muted-foreground">
+              All amounts matched your previous check-in.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {topMovers.map((item) => (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-secondary/25 border border-border/50"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold truncate">{item.label}</p>
+                    <p className="text-[10px] text-muted-foreground capitalize">
+                      {item.itemType.replace('_', ' ')}
+                      {item.previousAmount !== null && (
+                        <> &middot; was {formatCurrency(item.previousAmount)}</>
+                      )}
+                    </p>
+                  </div>
+                  <DeltaPill
+                    delta={item.delta}
+                    isNew={item.status === 'new'}
+                    invertSentiment={item.invert}
+                    compact
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Bottom grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 sm:gap-5">
-        {/* Recent Transactions */}
-        <div className="lg:col-span-3 bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-6">
-          <div className="flex items-center justify-between mb-5">
-            <h2 className="font-semibold text-sm">Recent Transactions</h2>
-            <Link
-              to="/transactions"
-              className="text-xs text-primary hover:text-primary/80 font-medium flex items-center gap-1 transition-colors"
-            >
-              View all <ChevronRight className="w-3 h-3" />
+      {/* Bottom Grid: Upcoming Subscriptions, Savings Goals, Insights */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
+        {/* Upcoming Subscriptions */}
+        <div className="bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-6">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-semibold text-sm flex items-center gap-2">
+              <Repeat className="w-4 h-4 text-chart-3" />
+              Upcoming Charges
+            </h2>
+            <Link to="/subscriptions" className="text-xs text-primary font-medium hover:underline">
+              Manage
             </Link>
           </div>
-          <div className="space-y-1">
-            {recentTransactions.map((tx) => (
-              <div
-                key={tx.id}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors hover:bg-secondary/50 ${
-                  tx.isLargeExpense ? 'ring-1 ring-coral/20 bg-coral/[0.03]' : ''
-                }`}
-              >
-                <div className="w-8 h-8 rounded-lg flex items-center justify-center text-sm shrink-0 bg-secondary/60">
-                  {tx.category === 'Income' ? '💰' : tx.category === 'Housing' ? '🏠' : tx.category === 'Food & Dining' ? '🍽' : tx.category === 'Shopping' ? '🛍' : tx.category === 'Transportation' ? '🚗' : tx.category === 'Utilities' ? '⚡' : tx.category === 'Subscriptions' ? '📱' : tx.category === 'Health' ? '💪' : tx.category === 'Debt Payment' ? '💳' : '📦'}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <p className="text-sm font-medium truncate">{tx.description}</p>
-                    {tx.isLargeExpense && (
-                      <AlertTriangle className="w-3.5 h-3.5 text-coral shrink-0" />
-                    )}
+
+          <div className="mb-4 flex items-center justify-between rounded-xl bg-secondary/30 px-3.5 py-2.5 text-xs">
+            <span className="text-muted-foreground">Monthly recurring</span>
+            <span className="font-mono font-bold tabular-nums">
+              {formatCurrency(overview?.monthlySubscriptions ?? 0)}
+              <span className="text-[10px] font-normal text-muted-foreground ml-1">
+                ({formatCurrency(overview?.weeklySubscriptions ?? 0)}/wk)
+              </span>
+            </span>
+          </div>
+
+          {(overview?.upcomingSubscriptions.length ?? 0) === 0 ? (
+            <p className="text-xs text-muted-foreground">No subscriptions due in the next 14 days.</p>
+          ) : (
+            <div className="space-y-2">
+              {overview!.upcomingSubscriptions.map((sub) => (
+                <div key={sub.id} className="flex items-center justify-between gap-2 text-xs py-1.5">
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">{sub.name}</p>
+                    <p className="text-[10px] text-muted-foreground">
+                      {formatShortDate(sub.effectiveNextDate)} &middot; {formatRelativeDays(sub.daysUntilNext)}
+                    </p>
                   </div>
-                  <p className="text-xs text-muted-foreground">{formatDate(tx.date)} &middot; {tx.category}</p>
+                  <span className="font-mono font-semibold tabular-nums">
+                    {formatCurrency(sub.amount)}
+                  </span>
                 </div>
-                <span className={`text-sm font-semibold tabular-nums ${tx.amount > 0 ? 'text-primary' : ''}`}>
-                  {formatCurrency(tx.amount)}
-                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Savings Goals Progress */}
+        <div className="bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-7 flex flex-col">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-semibold text-sm flex items-center gap-2">
+              <Target className="w-4 h-4 text-primary" />
+              Savings Goals
+            </h2>
+            <Link to="/goals" className="text-xs text-primary font-medium hover:underline">
+              View all
+            </Link>
+          </div>
+
+          <div className="flex-1 flex flex-col justify-center">
+            <div className="flex items-baseline justify-between mb-2">
+              <span className="text-2xl font-bold font-mono tabular-nums">
+                {formatCurrency(overview?.totalGoalsCurrent ?? 0)}
+              </span>
+              <span className="text-xs text-muted-foreground font-mono">
+                {goalsPct.toFixed(1)}%
+              </span>
+            </div>
+            <div className="w-full h-2.5 bg-secondary rounded-full overflow-hidden mb-2">
+              <div
+                className="h-full rounded-full animate-grow-width"
+                style={{
+                  width: `${goalsPct}%`,
+                  background: 'linear-gradient(90deg, oklch(0.74 0.18 163), oklch(0.72 0.15 185))',
+                }}
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              of {formatCurrency(overview?.totalGoalsTarget ?? 0)} combined target across {overview?.goalsCount ?? 0} goal
+              {overview?.goalsCount === 1 ? '' : 's'}
+            </p>
+            {comparison && (
+              <div className="mt-4 pt-3 border-t border-border/60 flex items-center justify-between text-xs">
+                <span className="text-muted-foreground">Change since last week</span>
+                <DeltaPill delta={comparison.goalsCurrentDelta} compact />
               </div>
-            ))}
+            )}
           </div>
         </div>
 
-        {/* Insights preview */}
-        <div className="lg:col-span-2 bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-7">
-          <div className="flex items-center justify-between mb-5">
+        {/* Insights Preview */}
+        <div className="bg-card rounded-2xl border border-border p-5 sm:p-6 animate-fade-in-up stagger-8">
+          <div className="flex items-center justify-between mb-4">
             <h2 className="font-semibold text-sm flex items-center gap-2">
-              <Lightbulb className="w-4 h-4 text-accent" />
+              <Lightbulb className="w-4 h-4 text-amber-accent" />
               Insights
             </h2>
-            <Link
-              to="/insights"
-              className="text-xs text-primary hover:text-primary/80 font-medium flex items-center gap-1 transition-colors"
-            >
-              View all <ChevronRight className="w-3 h-3" />
+            <Link to="/insights" className="text-xs text-primary font-medium hover:underline">
+              View all
             </Link>
           </div>
-          <div className="space-y-3">
-            {topInsights.map((insight) => (
-              <div
-                key={insight.id}
-                className="p-3.5 rounded-xl border border-border/50 bg-secondary/20"
-              >
-                <div className="flex items-start gap-2.5">
-                  <div className={`mt-0.5 shrink-0 ${
-                    insight.type === 'alert' ? 'text-coral' :
-                    insight.type === 'warning' ? 'text-amber-accent' :
-                    insight.type === 'success' ? 'text-primary' :
-                    'text-chart-3'
-                  }`}>
-                    {insight.type === 'alert'
-                      ? <AlertTriangle className="w-4 h-4" />
-                      : insight.type === 'warning'
-                        ? <Info className="w-4 h-4" />
-                        : insight.type === 'success'
-                          ? <CheckCircle2 className="w-4 h-4" />
-                          : <Lightbulb className="w-4 h-4" />}
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold mb-1">{insight.title}</p>
-                    <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
-                      {insight.description}
-                    </p>
+          <div className="space-y-2.5">
+            {insights.length === 0 ? (
+              <p className="text-xs text-muted-foreground">All quiet right now.</p>
+            ) : (
+              insights.map((ins) => (
+                <div key={ins.id} className="p-3 rounded-xl border border-border/60 bg-secondary/20">
+                  <div className="flex items-start gap-2">
+                    <div
+                      className={`mt-0.5 shrink-0 ${
+                        ins.type === 'alert'
+                          ? 'text-coral'
+                          : ins.type === 'warning'
+                            ? 'text-amber-accent'
+                            : ins.type === 'success'
+                              ? 'text-primary'
+                              : 'text-chart-3'
+                      }`}
+                    >
+                      {ins.type === 'alert' ? (
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                      ) : ins.type === 'warning' ? (
+                        <Info className="w-3.5 h-3.5" />
+                      ) : ins.type === 'success' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Lightbulb className="w-3.5 h-3.5" />
+                      )}
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold">{ins.title}</p>
+                      <p className="text-[11px] text-muted-foreground leading-snug mt-0.5 line-clamp-2">
+                        {ins.description}
+                      </p>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </div>
@@ -349,42 +497,126 @@ function DashboardPage() {
   )
 }
 
-function StatCard({ label, value, icon, trend, color, delay }: {
+function KpiCard({
+  label,
+  value,
+  suffix,
+  valueClass,
+  icon,
+  iconBg,
+  delta,
+  pct,
+  invertSentiment,
+  subtitle,
+  delay,
+}: {
   label: string
   value: string
+  suffix?: string
+  valueClass?: string
   icon: React.ReactNode
-  trend: { value: number; label: string } | null
-  color: 'emerald' | 'coral' | 'amber'
+  iconBg: string
+  delta?: number | null
+  pct?: number | null
+  invertSentiment?: boolean
+  subtitle?: string
   delay: number
 }) {
-  const colorMap = {
-    emerald: 'bg-primary/10 text-primary',
-    coral: 'bg-coral/10 text-coral',
-    amber: 'bg-amber-accent/10 text-amber-accent',
-  }
-
   return (
-    <div className={`animate-fade-in-up stagger-${delay} bg-card rounded-2xl border border-border p-4 sm:p-5 card-hover`}>
+    <div className={`animate-fade-in-up stagger-${delay} bg-card rounded-2xl border border-border p-5 card-hover`}>
       <div className="flex items-center justify-between mb-3">
         <span className="text-xs text-muted-foreground font-medium">{label}</span>
-        <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${colorMap[color]}`}>
-          {icon}
-        </div>
+        <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${iconBg}`}>{icon}</div>
       </div>
-      <p className="text-xl sm:text-2xl font-bold tabular-nums tracking-tight">{value}</p>
-      {trend && (
-        <div className="flex items-center gap-1 mt-2">
-          {trend.value > 0 ? (
-            <TrendingUp className="w-3 h-3 text-primary" />
-          ) : (
-            <TrendingDown className="w-3 h-3 text-coral" />
-          )}
-          <span className={`text-xs font-medium ${trend.value > 0 ? 'text-primary' : 'text-coral'}`}>
-            {trend.value > 0 ? '+' : ''}{trend.value}%
-          </span>
-          <span className="text-xs text-muted-foreground">{trend.label}</span>
-        </div>
-      )}
+      <p className={`text-2xl font-bold font-mono tabular-nums tracking-tight ${valueClass ?? ''}`}>
+        {value}
+        {suffix && <span className="text-xs font-sans font-normal text-muted-foreground ml-0.5">{suffix}</span>}
+      </p>
+      <div className="mt-2.5 flex items-center justify-between gap-2 flex-wrap">
+        {delta !== undefined && delta !== null ? (
+          <DeltaPill delta={delta} percent={pct} invertSentiment={invertSentiment} compact />
+        ) : null}
+        {subtitle && <span className="text-[11px] text-muted-foreground">{subtitle}</span>}
+      </div>
+    </div>
+  )
+}
+
+function WeeklyTrendChart({ points }: { points: HistoryPoint[] }) {
+  const width = 640
+  const height = 220
+  const padL = 56
+  const padR = 16
+  const padT = 16
+  const padB = 28
+
+  const values = points.flatMap((p) => [p.netWorth, p.bankBalance, p.debt])
+  const minVal = Math.min(0, ...values)
+  const maxVal = Math.max(100, ...values)
+  const range = Math.max(1, maxVal - minVal)
+
+  const x = (i: number) =>
+    padL + (points.length === 1 ? (width - padL - padR) / 2 : (i / (points.length - 1)) * (width - padL - padR))
+  const y = (v: number) => padT + (1 - (v - minVal) / range) * (height - padT - padB)
+
+  const pathFor = (getter: (p: HistoryPoint) => number) =>
+    points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(getter(p)).toFixed(1)}`).join(' ')
+
+  const ticks = 4
+  const yTicks = Array.from({ length: ticks + 1 }).map((_, idx) => minVal + (range * idx) / ticks)
+
+  return (
+    <div className="w-full overflow-x-auto">
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-56 min-w-[420px]">
+        {/* Grid lines */}
+        {yTicks.map((t, i) => (
+          <g key={i}>
+            <line
+              x1={padL}
+              y1={y(t)}
+              x2={width - padR}
+              y2={y(t)}
+              stroke="oklch(1 0 0 / 7%)"
+              strokeDasharray="3 3"
+            />
+            <text
+              x={padL - 8}
+              y={y(t) + 3.5}
+              textAnchor="end"
+              fill="oklch(0.6 0.01 260)"
+              fontSize="10"
+              fontFamily="JetBrains Mono, monospace"
+            >
+              {Math.abs(t) >= 1000 ? `$${(t / 1000).toFixed(1)}k` : `$${Math.round(t)}`}
+            </text>
+          </g>
+        ))}
+
+        {/* Lines */}
+        <path d={pathFor((p) => p.bankBalance)} fill="none" stroke="oklch(0.72 0.13 235)" strokeWidth="2" strokeOpacity="0.85" />
+        <path d={pathFor((p) => p.debt)} fill="none" stroke="oklch(0.63 0.22 25)" strokeWidth="2" strokeOpacity="0.85" />
+        <path d={pathFor((p) => p.netWorth)} fill="none" stroke="oklch(0.74 0.18 163)" strokeWidth="2.8" />
+
+        {/* Points & Labels */}
+        {points.map((p, i) => (
+          <g key={p.id}>
+            <circle cx={x(i)} cy={y(p.netWorth)} r="3.5" fill="oklch(0.74 0.18 163)" />
+            <circle cx={x(i)} cy={y(p.bankBalance)} r="2.5" fill="oklch(0.72 0.13 235)" />
+            <circle cx={x(i)} cy={y(p.debt)} r="2.5" fill="oklch(0.63 0.22 25)" />
+            {(points.length <= 8 || i === 0 || i === points.length - 1 || i % 2 === 0) && (
+              <text
+                x={x(i)}
+                y={height - 8}
+                textAnchor="middle"
+                fill="oklch(0.58 0.01 260)"
+                fontSize="10"
+              >
+                {formatShortDate(p.checkinDate)}
+              </text>
+            )}
+          </g>
+        ))}
+      </svg>
     </div>
   )
 }

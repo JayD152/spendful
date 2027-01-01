@@ -3,9 +3,9 @@ import { useAuth } from '../lib/auth'
 import { useEffect } from 'react'
 import {
   Sprout,
+  ClipboardCheck,
   TrendingUp,
-  Shield,
-  Target,
+  Lock,
   ArrowRight,
   Loader2,
 } from 'lucide-react'
@@ -26,19 +26,22 @@ function LandingPage() {
 
   const features = [
     {
+      icon: ClipboardCheck,
+      title: 'Weekly Check-Ins',
+      description:
+        'Enter your weekly or biweekly pay, bank balances, debt, goals, and subscriptions with their due dates in under two minutes.',
+    },
+    {
       icon: TrendingUp,
-      title: 'Smart Tracking',
-      description: 'Track transactions from the manual accounts you add and keep everything in one place.',
+      title: 'Automatic Week-over-Week Math',
+      description:
+        'Every entry is compared against your previous check-in so you instantly see net worth change, debt paid down, and implied weekly spending.',
     },
     {
-      icon: Shield,
-      title: 'Financial Coach',
-      description: 'Get personalized insights that flag overspending, celebrate wins, and guide you toward better habits.',
-    },
-    {
-      icon: Target,
-      title: 'Goal Setting',
-      description: 'Set savings targets and debt payoff goals. Track progress and get actionable steps to reach them faster.',
+      icon: Lock,
+      title: 'Private by Design',
+      description:
+        'Zero bank linking. Zero third-party aggregators. Your numbers stay strictly manual and saved locally to your ledger.',
     },
   ]
 
@@ -46,15 +49,18 @@ function LandingPage() {
     <div className="min-h-svh flex flex-col relative overflow-hidden">
       {/* Background effects */}
       <div className="hero-glow fixed inset-0 pointer-events-none" />
-      <div className="fixed inset-0 pointer-events-none" style={{
-        backgroundImage: 'radial-gradient(oklch(1 0 0 / 4%) 1px, transparent 1px)',
-        backgroundSize: '24px 24px',
-      }} />
+      <div
+        className="fixed inset-0 pointer-events-none"
+        style={{
+          backgroundImage: 'radial-gradient(oklch(1 0 0 / 4%) 1px, transparent 1px)',
+          backgroundSize: '24px 24px',
+        }}
+      />
 
       {/* Nav */}
       <nav className="relative z-10 flex items-center justify-between px-6 md:px-12 py-5">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-primary/15 flex items-center justify-center">
+          <div className="w-8 h-8 rounded-lg bg-primary/15 border border-primary/20 flex items-center justify-center">
             <Sprout className="w-4.5 h-4.5 text-primary" />
           </div>
           <span className="text-xl font-bold tracking-tight">
@@ -71,23 +77,23 @@ function LandingPage() {
       </nav>
 
       {/* Hero */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 -mt-16">
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 -mt-12">
         <div className="max-w-2xl mx-auto text-center animate-fade-in-up">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full glass text-xs font-medium text-primary mb-8">
-            <Sprout className="w-3.5 h-3.5" />
-            Smart money management
+            <Lock className="w-3.5 h-3.5" />
+            100% manual &middot; No bank linking
           </div>
 
-          <h1 className="text-4xl sm:text-5xl md:text-6xl font-bold tracking-tight leading-[1.1] mb-6">
-            Understand your
+          <h1 className="text-4xl sm:text-5xl md:text-6xl font-bold tracking-tight leading-[1.08] mb-6">
+            One check-in a week.
             <br />
-            <span className="text-primary">money.</span>
+            <span className="text-primary">Total clarity.</span>
           </h1>
 
           <p className="text-base sm:text-lg text-muted-foreground max-w-lg mx-auto mb-10 leading-relaxed font-light">
-            Spendful connects to your bank accounts, tracks every dollar,
-            and coaches you toward smarter financial decisions.
-            Stop guessing. Start saving.
+            Log your pay, bank balances, debts, savings goals, and subscriptions
+            every week. Spendful compares every snapshot against the last so you
+            always know where your money went.
           </p>
 
           <button
@@ -111,7 +117,7 @@ function LandingPage() {
         </div>
 
         {/* Features */}
-        <div className="relative z-10 w-full max-w-4xl mx-auto mt-24 mb-16 grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="relative z-10 w-full max-w-4xl mx-auto mt-20 mb-16 grid grid-cols-1 md:grid-cols-3 gap-5">
           {features.map((feature, i) => (
             <div
               key={feature.title}
@@ -129,7 +135,7 @@ function LandingPage() {
 
       {/* Footer */}
       <footer className="relative z-10 text-center py-6 text-xs text-muted-foreground/50">
-        Secured with bank-level encryption &middot; Manual entry supported
+        100% manual weekly tracking &middot; No bank connections
       </footer>
     </div>
   )

@@ -8,39 +8,38 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   X,
-  Download,
   Calendar,
   Loader2,
+  Trash2,
 } from 'lucide-react'
-import { formatCurrency, formatDate } from '../../lib/mock-data'
-import { createTransaction, fetchAccounts, fetchTransactions } from '../../api'
+import {
+  createTransaction,
+  deleteTransaction,
+  fetchAccounts,
+  fetchTransactions,
+  type AppAccount,
+  type AppTransaction,
+} from '../../api'
+import { formatCurrency, formatShortDate, todayIso } from '../../lib/format'
 
 export const Route = createFileRoute('/_app/transactions')({
   component: TransactionsPage,
 })
 
 const categories = [
-  'All', 'Housing', 'Food & Dining', 'Shopping', 'Entertainment',
-  'Transportation', 'Utilities', 'Subscriptions', 'Health', 'Debt Payment', 'Income',
+  'All',
+  'Housing',
+  'Food & Dining',
+  'Shopping',
+  'Entertainment',
+  'Transportation',
+  'Utilities',
+  'Subscriptions',
+  'Health',
+  'Debt Payment',
+  'Income',
+  'Other',
 ]
-
-type AppAccount = {
-  id: string
-  name: string
-  institution: string
-  mask: string
-}
-
-type AppTransaction = {
-  id: string
-  date: string
-  description: string
-  amount: number
-  category: string
-  accountId: string
-  isLargeExpense?: boolean
-  isManual?: boolean
-}
 
 function TransactionsPage() {
   const [searchQuery, setSearchQuery] = useState('')
@@ -53,9 +52,10 @@ function TransactionsPage() {
 
   const [newDescription, setNewDescription] = useState('')
   const [newAmount, setNewAmount] = useState('')
-  const [newDate, setNewDate] = useState(new Date().toISOString().slice(0, 10))
+  const [newKind, setNewKind] = useState<'expense' | 'income'>('expense')
+  const [newDate, setNewDate] = useState(todayIso())
   const [newCategory, setNewCategory] = useState('Other')
-  const [newAccountId, setNewAccountId] = useState('')
+  const [newAccountId, setNewAccountId] = useState<string>('')
 
   async function refreshData() {
     setLoading(true)
@@ -65,13 +65,10 @@ function TransactionsPage() {
         fetchTransactions({ limit: 500 }),
         fetchAccounts(),
       ])
-      setTransactions(txResponse.transactions as AppTransaction[])
-      setAccounts(accountList as AppAccount[])
-      if (!newAccountId && accountList.length > 0) {
-        setNewAccountId(String(accountList[0].id))
-      }
+      setTransactions(txResponse.transactions)
+      setAccounts(accountList)
     } catch (err: any) {
-      setError(String(err?.message ?? err))
+      setError(String(err?.response?.data?.error ?? err?.message ?? err))
     } finally {
       setLoading(false)
     }
@@ -81,14 +78,18 @@ function TransactionsPage() {
     void refreshData()
   }, [])
 
-  const filtered = useMemo(() => transactions.filter((tx) => {
-    const matchesSearch = tx.description.toLowerCase().includes(searchQuery.toLowerCase())
-    const matchesCategory = selectedCategory === 'All' || tx.category === selectedCategory
-    return matchesSearch && matchesCategory
-  }), [transactions, searchQuery, selectedCategory])
+  const filtered = useMemo(
+    () =>
+      transactions.filter((tx) => {
+        const matchesSearch = tx.description.toLowerCase().includes(searchQuery.toLowerCase())
+        const matchesCategory = selectedCategory === 'All' || tx.category === selectedCategory
+        return matchesSearch && matchesCategory
+      }),
+    [transactions, searchQuery, selectedCategory],
+  )
 
-  const totalIncome = filtered.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0)
-  const totalExpenses = filtered.filter(t => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0)
+  const totalIncome = filtered.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0)
+  const totalExpenses = filtered.filter((t) => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0)
 
   const grouped = filtered.reduce((groups, tx) => {
     const date = tx.date
@@ -97,46 +98,48 @@ function TransactionsPage() {
     return groups
   }, {} as Record<string, AppTransaction[]>)
 
-  async function handleCreateManualTransaction() {
-    if (!newDescription.trim() || !newAccountId) return
+  async function handleCreate() {
+    if (!newDescription.trim()) return
+    const absVal = Math.abs(Number(newAmount || '0'))
+    if (!Number.isFinite(absVal) || absVal <= 0) return
+
     await createTransaction({
       description: newDescription.trim(),
-      amount: Number(newAmount || '0'),
-      category: newCategory,
+      amount: newKind === 'income' ? absVal : -absVal,
+      category: newKind === 'income' ? 'Income' : newCategory,
       date: newDate,
-      accountId: newAccountId,
+      accountId: newAccountId ? Number(newAccountId) : null,
     })
     setShowAddModal(false)
     setNewDescription('')
     setNewAmount('')
-    setNewDate(new Date().toISOString().slice(0, 10))
+    setNewKind('expense')
+    setNewDate(todayIso())
     setNewCategory('Other')
+    await refreshData()
+  }
+
+  async function handleDelete(id: number) {
+    await deleteTransaction(id)
     await refreshData()
   }
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 animate-fade-in-up">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Transactions</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            {filtered.length} transactions
+            Optional note log for individual purchases or deposits ({filtered.length} logged)
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => setShowAddModal(true)}
-            className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Transaction
-          </button>
-          <button className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border border-border hover:bg-secondary/50 transition-colors text-muted-foreground">
-            <Download className="w-3.5 h-3.5" />
-            Export
-          </button>
-        </div>
+        <button
+          onClick={() => setShowAddModal(true)}
+          className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity self-start sm:self-auto"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Log Transaction
+        </button>
       </div>
 
       {error && (
@@ -145,27 +148,28 @@ function TransactionsPage() {
         </div>
       )}
 
-      {/* Summary */}
       <div className="grid grid-cols-2 gap-3 animate-fade-in-up stagger-1">
         <div className="bg-card rounded-2xl border border-border p-4">
           <div className="flex items-center gap-2 mb-2">
             <ArrowDownRight className="w-3.5 h-3.5 text-primary" />
-            <span className="text-xs text-muted-foreground font-medium">Income</span>
+            <span className="text-xs text-muted-foreground font-medium">Logged Income</span>
           </div>
-          <p className="text-xl font-bold tabular-nums text-primary">{formatCurrency(totalIncome)}</p>
+          <p className="text-xl font-bold font-mono tabular-nums text-primary">
+            {formatCurrency(totalIncome)}
+          </p>
         </div>
         <div className="bg-card rounded-2xl border border-border p-4">
           <div className="flex items-center gap-2 mb-2">
             <ArrowUpRight className="w-3.5 h-3.5 text-coral" />
-            <span className="text-xs text-muted-foreground font-medium">Expenses</span>
+            <span className="text-xs text-muted-foreground font-medium">Logged Expenses</span>
           </div>
-          <p className="text-xl font-bold tabular-nums text-coral">{formatCurrency(totalExpenses)}</p>
+          <p className="text-xl font-bold font-mono tabular-nums text-coral">
+            {formatCurrency(totalExpenses)}
+          </p>
         </div>
       </div>
 
-      {/* Filters */}
       <div className="space-y-3 animate-fade-in-up stagger-2">
-        {/* Search */}
         <div className="relative">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <input
@@ -185,9 +189,8 @@ function TransactionsPage() {
           )}
         </div>
 
-        {/* Category pills */}
-        <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
-          {categories.map(cat => (
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {categories.map((cat) => (
             <button
               key={cat}
               onClick={() => setSelectedCategory(cat)}
@@ -203,7 +206,6 @@ function TransactionsPage() {
         </div>
       </div>
 
-      {/* Transaction list */}
       <div className="space-y-5 animate-fade-in-up stagger-3">
         {loading && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -211,27 +213,16 @@ function TransactionsPage() {
             Loading transactions...
           </div>
         )}
-        {Object.entries(grouped).map(([date, transactions]) => (
+        {Object.entries(grouped).map(([date, list]) => (
           <div key={date}>
             <div className="flex items-center gap-2 mb-2 px-1">
               <Calendar className="w-3 h-3 text-muted-foreground" />
-              <h3 className="text-xs font-medium text-muted-foreground">{formatDate(date)}</h3>
+              <h3 className="text-xs font-medium text-muted-foreground">{formatShortDate(date)}</h3>
               <div className="flex-1 h-px bg-border" />
             </div>
             <div className="bg-card rounded-2xl border border-border divide-y divide-border overflow-hidden">
-              {transactions.map(tx => {
-                const account = accounts.find(a => String(a.id) === String(tx.accountId))
-                const emoji = tx.category === 'Income' ? '💰' :
-                  tx.category === 'Housing' ? '🏠' :
-                  tx.category === 'Food & Dining' ? '🍽' :
-                  tx.category === 'Shopping' ? '🛍' :
-                  tx.category === 'Transportation' ? '🚗' :
-                  tx.category === 'Utilities' ? '⚡' :
-                  tx.category === 'Subscriptions' ? '📱' :
-                  tx.category === 'Health' ? '💪' :
-                  tx.category === 'Debt Payment' ? '💳' :
-                  tx.category === 'Entertainment' ? '🎬' : '📦'
-
+              {list.map((tx) => {
+                const account = accounts.find((a) => a.id === tx.accountId)
                 return (
                   <div
                     key={tx.id}
@@ -239,9 +230,6 @@ function TransactionsPage() {
                       tx.isLargeExpense ? 'bg-coral/[0.03]' : ''
                     }`}
                   >
-                    <div className="w-9 h-9 rounded-xl bg-secondary/60 flex items-center justify-center text-sm shrink-0">
-                      {emoji}
-                    </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <p className="text-sm font-medium truncate">{tx.description}</p>
@@ -254,15 +242,23 @@ function TransactionsPage() {
                       </div>
                       <p className="text-xs text-muted-foreground">
                         {tx.category}
-                        {account && <> &middot; {account.institution} ••{account.mask}</>}
-                        {tx.isManual && <> &middot; Manual</>}
+                        {account && <> &middot; {account.name}</>}
                       </p>
                     </div>
-                    <span className={`text-sm font-semibold tabular-nums shrink-0 ${
-                      tx.amount > 0 ? 'text-primary' : ''
-                    }`}>
-                      {tx.amount > 0 ? '+' : ''}{formatCurrency(tx.amount)}
+                    <span
+                      className={`text-sm font-semibold font-mono tabular-nums shrink-0 ${
+                        tx.amount > 0 ? 'text-primary' : ''
+                      }`}
+                    >
+                      {formatCurrency(tx.amount, { signed: true })}
                     </span>
+                    <button
+                      onClick={() => void handleDelete(tx.id)}
+                      className="p-1.5 rounded-lg text-muted-foreground hover:text-coral hover:bg-coral/10 transition-colors"
+                      title="Delete transaction"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )
               })}
@@ -271,33 +267,53 @@ function TransactionsPage() {
         ))}
       </div>
 
-      {filtered.length === 0 && (
+      {!loading && filtered.length === 0 && (
         <div className="text-center py-16">
           <Filter className="w-8 h-8 text-muted-foreground/30 mx-auto mb-3" />
-          <p className="text-sm text-muted-foreground">No transactions yet. Add a manual entry to get started.</p>
+          <p className="text-sm text-muted-foreground">
+            No transactions logged yet. Use Weekly Check-In for balance tracking, or add individual items here.
+          </p>
         </div>
       )}
 
-      {/* Manual entry modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setShowAddModal(false)} />
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-xs" onClick={() => setShowAddModal(false)} />
           <div className="relative bg-card border border-border rounded-2xl p-6 w-full max-w-md animate-fade-in-up">
             <div className="flex items-center justify-between mb-5">
-              <h2 className="font-semibold">Add Transaction</h2>
+              <h2 className="font-bold">Log Transaction</h2>
               <button onClick={() => setShowAddModal(false)} className="text-muted-foreground hover:text-foreground">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-2">
+                {(['expense', 'income'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setNewKind(k)}
+                    className={`py-2 rounded-xl text-xs font-semibold capitalize border transition-all ${
+                      newKind === k
+                        ? k === 'income'
+                          ? 'border-primary bg-primary/10 text-primary'
+                          : 'border-coral bg-coral/10 text-coral'
+                        : 'border-border bg-secondary/30 text-muted-foreground'
+                    }`}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
               <div>
                 <label className="text-xs font-medium text-muted-foreground block mb-1.5">Description</label>
                 <input
                   type="text"
-                  placeholder="e.g., Grocery shopping"
+                  placeholder="e.g., Grocery run"
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
                   className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                  autoFocus
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -305,10 +321,12 @@ function TransactionsPage() {
                   <label className="text-xs font-medium text-muted-foreground block mb-1.5">Amount</label>
                   <input
                     type="number"
+                    min="0"
+                    step="0.01"
                     placeholder="0.00"
                     value={newAmount}
                     onChange={(e) => setNewAmount(e.target.value)}
-                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm font-mono tabular-nums outline-none focus:ring-2 focus:ring-primary/30"
                   />
                 </div>
                 <div>
@@ -325,38 +343,41 @@ function TransactionsPage() {
                 <div>
                   <label className="text-xs font-medium text-muted-foreground block mb-1.5">Category</label>
                   <select
-                    value={newCategory}
+                    value={newKind === 'income' ? 'Income' : newCategory}
+                    disabled={newKind === 'income'}
                     onChange={(e) => setNewCategory(e.target.value)}
-                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                    className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-60"
                   >
-                    {categories.filter(c => c !== 'All').map(c => (
-                      <option key={c} value={c}>{c}</option>
+                    {categories.filter((c) => c !== 'All').map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
                     ))}
-                    <option value="Other">Other</option>
                   </select>
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground block mb-1.5">Account</label>
+                  <label className="text-xs font-medium text-muted-foreground block mb-1.5">
+                    Account (optional)
+                  </label>
                   <select
                     value={newAccountId}
                     onChange={(e) => setNewAccountId(e.target.value)}
                     className="w-full bg-secondary/50 border border-border rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
                   >
-                    {accounts.map(a => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
+                    <option value="">None</option>
+                    {accounts.map((a) => (
+                      <option key={a.id} value={String(a.id)}>
+                        {a.name}
+                      </option>
                     ))}
                   </select>
                 </div>
               </div>
-              <div className="flex items-center gap-2 text-xs text-muted-foreground bg-secondary/30 rounded-xl p-3">
-                <Filter className="w-3.5 h-3.5 shrink-0" />
-                <span>Manually entered transactions are marked separately from synced data.</span>
-              </div>
               <button
-                onClick={() => void handleCreateManualTransaction()}
-                className="w-full bg-primary text-primary-foreground py-3 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity"
+                onClick={() => void handleCreate()}
+                className="w-full bg-primary text-primary-foreground py-3 rounded-xl font-bold text-sm hover:opacity-90 transition-opacity"
               >
-                Add Transaction
+                Save Transaction
               </button>
             </div>
           </div>

@@ -1,17 +1,32 @@
 services:
   spendful:
     image: ${IMAGE_NAME:-ghcr.io/your-org/spendful}:${IMAGE_TAG:-latest}
+    container_name: spendful
     restart: unless-stopped
     ports:
       - "${HOST_PORT:-3000}:3000"
-    env_file:
-      - .env
     environment:
       PORT: 3000
       NODE_ENV: production
       DB_FILE: /app/private/spendful.sqlite
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID is required}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET is required}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
     volumes:
       - spendful_sqlite:/app/private
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 volumes:
   spendful_sqlite:
