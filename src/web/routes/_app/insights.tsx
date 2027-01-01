@@ -164,7 +164,12 @@ function InsightsPage() {
     // Optimistic update for snappy swiping
     setData((prev) => {
       if (!prev) return prev
-      const nextInsights = prev.insights.map((i) => (i.id === id ? { ...i, status: nextStatus } : i))
+      const nextInsights = prev.insights.map((i) => {
+        if (i.id !== id) return i
+        const safeStatus: InsightAckStatus =
+          nextStatus === 'dismissed' && !i.canDismiss ? 'acknowledged' : nextStatus
+        return { ...i, status: safeStatus }
+      })
       return {
         ...prev,
         insights: nextInsights,
@@ -174,6 +179,7 @@ function InsightsPage() {
           acknowledged: nextInsights.filter((i) => i.status === 'acknowledged').length,
           dismissed: nextInsights.filter((i) => i.status === 'dismissed').length,
           alerts: nextInsights.filter((i) => i.status === 'active' && i.type === 'alert').length,
+          locked: nextInsights.filter((i) => !i.canDismiss).length,
         },
       }
     })
