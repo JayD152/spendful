@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS pay_settings (
     pay_amount TEXT NOT NULL DEFAULT '0',
     pay_frequency TEXT NOT NULL DEFAULT 'weekly',
     next_pay_date TEXT,
+    checkin_day INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER DEFAULT (unixepoch() * 1000),
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -153,6 +154,18 @@ CREATE TABLE IF NOT EXISTS insights (
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS insight_acknowledgments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    insight_key TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'acknowledged',
+    updated_at INTEGER DEFAULT (unixepoch() * 1000),
+    UNIQUE(user_id, insight_key),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_insight_acks_user ON insight_acknowledgments(user_id);
+
 CREATE INDEX IF NOT EXISTS idx_weekly_checkins_user_date ON weekly_checkins(user_id, checkin_date DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_weekly_checkin_items_checkin ON weekly_checkin_items(checkin_id);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id);
@@ -168,6 +181,7 @@ const safeAlterStatements = [
     "ALTER TABLE goals ADD COLUMN weekly_contribution TEXT DEFAULT '0';",
     "ALTER TABLE goals ADD COLUMN debt_scope TEXT NOT NULL DEFAULT 'custom';",
     "ALTER TABLE goals ADD COLUMN linked_account_id INTEGER;",
+    "ALTER TABLE pay_settings ADD COLUMN checkin_day INTEGER NOT NULL DEFAULT 0;",
 ];
 for (const stmt of safeAlterStatements) {
     try {
@@ -274,6 +288,7 @@ class DB {
     weeklyCheckins: DBTable<Type.WeeklyCheckin>;
     weeklyCheckinItems: DBTable<Type.WeeklyCheckinItem>;
     insights: DBTable<Type.Insight>;
+    insightAcknowledgments: DBTable<Type.InsightAcknowledgment>;
 
     constructor() {
         this.users = new DBTable<Type.User>(table.usersTable);
@@ -285,6 +300,7 @@ class DB {
         this.weeklyCheckins = new DBTable<Type.WeeklyCheckin>(table.weeklyCheckinsTable);
         this.weeklyCheckinItems = new DBTable<Type.WeeklyCheckinItem>(table.weeklyCheckinItemsTable);
         this.insights = new DBTable<Type.Insight>(table.insightsTable);
+        this.insightAcknowledgments = new DBTable<Type.InsightAcknowledgment>(table.insightAcknowledgmentsTable);
     }
 }
 

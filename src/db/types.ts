@@ -24,6 +24,7 @@ export interface PaySettings {
   payAmount: string
   payFrequency: PayFrequency
   nextPayDate?: string | null
+  checkinDay?: number
   updatedAt?: Date
 }
 
@@ -127,4 +128,14 @@ export interface Insight {
   actionLabel?: string | null
   isRead?: boolean
   createdAt?: Date
+}
+
+export type InsightAckStatus = 'active' | 'acknowledged' | 'dismissed'
+
+export interface InsightAcknowledgment {
+  id: number
+  userId: number
+  insightKey: string
+  status: InsightAckStatus
+  updatedAt?: Date
 }

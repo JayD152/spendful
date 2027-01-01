@@ -37,6 +37,7 @@ export const paySettingsTable = sqliteTable('pay_settings', {
   payAmount: text('pay_amount').notNull().default('0'),
   payFrequency: text('pay_frequency').$type<PayFrequency>().notNull().default('weekly'),
   nextPayDate: text('next_pay_date'),
+  checkinDay: integer('checkin_day').notNull().default(0),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).default(sql`(unixepoch() * 1000)`),
 });
 
@@ -140,4 +141,15 @@ export const insightsTable = sqliteTable('insights', {
   actionLabel: text('action_label'),
   isRead: integer('is_read', { mode: 'boolean' }).default(false),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).default(sql`(unixepoch() * 1000)`),
+});
+
+export const insightAckStatusEnumValues = ['active', 'acknowledged', 'dismissed'] as const;
+export type InsightAckStatus = (typeof insightAckStatusEnumValues)[number];
+
+export const insightAcknowledgmentsTable = sqliteTable('insight_acknowledgments', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  userId: integer('user_id').notNull().references(() => usersTable.id, { onDelete: 'cascade' }),
+  insightKey: text('insight_key').notNull(),
+  status: text('status').$type<InsightAckStatus>().notNull().default('acknowledged'),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).default(sql`(unixepoch() * 1000)`),
 });

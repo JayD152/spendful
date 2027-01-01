@@ -10,6 +10,7 @@ import type {
   GoalDebtScope,
   GoalStatus,
   GoalType,
+  InsightAckStatus,
   PayFrequency,
   SubscriptionKind,
 } from '../db/types'
@@ -40,6 +41,18 @@ export type AppPaySettings = {
   payFrequency: PayFrequency
   weeklyPayEquivalent: number
   nextPayDate: string | null
+  checkinDay: number
+}
+
+export type CheckinSchedule = {
+  checkinDay: number
+  dayName: string
+  mostRecentScheduledDate: string
+  nextCheckinDate: string
+  isCheckinDayToday: boolean
+  isCheckinDue: boolean
+  daysOverdue: number
+  completedThisCycle: boolean
 }
 
 export type AppAccount = {
@@ -468,30 +481,81 @@ function safeJsonParse(raw?: string | null): Record<string, any> {
 
 // ─── Serialization / DB Loaders ─────────────────────────────────────────────
 
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const
+
+function safeCheckinDay(value: unknown, fallback = 0): number {
+  const n = Math.floor(Number(value))
+  if (!Number.isFinite(n) || n < 0 || n > 6) return fallback
+  return n
+}
+
+function computeCheckinSchedule(
+  checkinDay: number,
+  latestCheckinDate: string | null,
+  referenceIso = todayIso(),
+): CheckinSchedule {
+  const day = safeCheckinDay(checkinDay, 0)
+  const ref = parseIsoUtc(referenceIso)
+  const refWeekday = ref.getUTCDay()
+  const daysSinceScheduled = (refWeekday - day + 7) % 7
+  const mostRecent = new Date(ref.getTime())
+  mostRecent.setUTCDate(mostRecent.getUTCDate() - daysSinceScheduled)
+  const mostRecentScheduledDate = formatDateIso(mostRecent)
+
+  const next = new Date(mostRecent.getTime())
+  next.setUTCDate(next.getUTCDate() + 7)
+  const nextCheckinDate = formatDateIso(next)
+
+  const completedThisCycle = Boolean(latestCheckinDate && latestCheckinDate >= mostRecentScheduledDate)
+  const isCheckinDayToday = refWeekday === day
+  const isCheckinDue = !completedThisCycle
+  const daysOverdue = isCheckinDue && latestCheckinDate ? Math.max(0, diffDays(mostRecentScheduledDate, referenceIso)) : 0
+
+  return {
+    checkinDay: day,
+    dayName: DAY_NAMES[day]!,
+    mostRecentScheduledDate,
+    nextCheckinDate,
+    isCheckinDayToday,
+    isCheckinDue,
+    daysOverdue,
+    completedThisCycle,
+  }
+}
+
 async function getUserPaySettings(userId: number): Promise<AppPaySettings> {
   const row = await appDb.paySettings.getOne({ userId })
   const payAmount = row ? round2(safeNumber(row.payAmount)) : 0
   const payFrequency: PayFrequency = row?.payFrequency === 'biweekly' ? 'biweekly' : 'weekly'
+  const checkinDay = row ? safeCheckinDay(row.checkinDay, 0) : 0
   return {
     payAmount,
     payFrequency,
     weeklyPayEquivalent: computeWeeklyPayEquivalent(payAmount, payFrequency),
     nextPayDate: row?.nextPayDate ?? null,
+    checkinDay,
   }
 }
 
 async function upsertUserPaySettings(
   userId: number,
-  input: { payAmount: number; payFrequency: PayFrequency; nextPayDate?: string | null },
+  input: { payAmount: number; payFrequency: PayFrequency; nextPayDate?: string | null; checkinDay?: number },
 ): Promise<AppPaySettings> {
   const existing = await appDb.paySettings.getOne({ userId })
   const cleanAmount = round2(Math.max(0, input.payAmount))
   const nextPayDate = input.nextPayDate && isIsoDate(input.nextPayDate) ? input.nextPayDate : null
+  const checkinDay =
+    input.checkinDay !== undefined
+      ? safeCheckinDay(input.checkinDay, existing ? safeCheckinDay(existing.checkinDay, 0) : 0)
+      : existing
+        ? safeCheckinDay(existing.checkinDay, 0)
+        : 0
   if (existing) {
     await appDb.paySettings.update(existing.id, {
       payAmount: String(cleanAmount),
       payFrequency: input.payFrequency,
       nextPayDate: input.nextPayDate === undefined ? existing.nextPayDate : nextPayDate,
+      checkinDay,
     })
   } else {
     await appDb.paySettings.create({
@@ -499,6 +563,7 @@ async function upsertUserPaySettings(
       payAmount: String(cleanAmount),
       payFrequency: input.payFrequency,
       nextPayDate,
+      checkinDay,
     })
   }
   return getUserPaySettings(userId)
@@ -883,115 +948,733 @@ function computeWeeklyPlanFromData(input: {
   }
 }
 
+export type InsightCategory = 'subscriptions' | 'debt' | 'cashflow' | 'runway' | 'goals' | 'cadence'
+
+export type InsightDetail = {
+  label: string
+  value: string
+  note?: string
+}
+
+export type AppInsight = {
+  id: string
+  type: 'alert' | 'warning' | 'success' | 'info'
+  category: InsightCategory
+  title: string
+  description: string
+  metric?: string
+  recommendation?: string
+  actionLabel?: string
+  actionHref?: string
+  details: InsightDetail[]
+  canDismiss: boolean
+  status: InsightAckStatus
+}
+
+function isDismissibleInsight(ins: { id: string; type: AppInsight['type'] }): boolean {
+  if (ins.type === 'alert') return false
+  if (ins.id.startsWith('ins-high-util-')) return false
+  if (ins.id.startsWith('ins-checkin-due-')) return false
+  return true
+}
+
 function buildInsights(input: {
   accounts: AppAccount[]
   goals: AppGoal[]
   subscriptions: AppSubscription[]
   checkins: CheckinDTO[]
   paySettings: AppPaySettings
-}): Array<{ id: string; type: 'alert' | 'warning' | 'success' | 'info'; title: string; description: string }> {
-  const insights: Array<{ id: string; type: 'alert' | 'warning' | 'success' | 'info'; title: string; description: string }> = []
+}): Omit<AppInsight, 'status' | 'canDismiss'>[] {
+  const insights: Omit<AppInsight, 'status' | 'canDismiss'>[] = []
   const currentWeek = getWeekStartIso(todayIso())
   const latest = input.checkins[0] ?? null
+  const schedule = computeCheckinSchedule(input.paySettings.checkinDay, latest?.checkinDate ?? null)
   const previous = input.checkins[1] ?? null
+  const third = input.checkins[2] ?? null
   const comparison = latest && previous ? compareCheckins(latest, previous) : null
 
+  const bankCash = round2(
+    input.accounts.filter((a) => !isDebtType(a.type)).reduce((sum, a) => sum + a.balance, 0),
+  )
+  const totalDebt = round2(
+    input.accounts.filter((a) => isDebtType(a.type)).reduce((sum, a) => sum + Math.max(0, a.balance), 0),
+  )
+  const weeklyPay = input.paySettings.weeklyPayEquivalent
+  const monthlyPay = round2(weeklyPay * WEEKS_PER_MONTH)
+
+  const activeItems = input.subscriptions.filter((s) => s.isActive)
+  const activeSubsOnly = activeItems.filter((s) => s.kind === 'subscription')
+  const monthlySubsOnly = round2(activeSubsOnly.reduce((s, x) => s + x.monthlyAmount, 0))
+  const monthlyAllRecurring = round2(activeItems.reduce((s, x) => s + x.monthlyAmount, 0))
+  const weeklyAllRecurring = round2(activeItems.reduce((s, x) => s + x.weeklyAmount, 0))
+
+  // ── 1. CHECK-IN CADENCE ──────────────────────────────────────────────────
   if (!latest) {
     insights.push({
       id: 'ins-first-checkin',
       type: 'info',
-      title: 'Start your first weekly check-in',
-      description: 'Log your pay, bank balances, debt, goals, and subscriptions to unlock automatic week-over-week comparisons.',
+      category: 'cadence',
+      title: "Hey — it's time for your first check-in",
+      description:
+        'Being honest is painful, but we are in this together for the better. Log your pay, bank balances, debt, and goals to establish your baseline.',
+      recommendation: `Pick your weekly check-in day (currently ${schedule.dayName}) and start your first entry.`,
+      actionLabel: 'Do Your Check-In',
+      actionHref: '/check-in',
+      details: [
+        { label: 'Check-in day', value: `Every ${schedule.dayName}` },
+        { label: 'Accounts ready', value: String(input.accounts.length) },
+        { label: 'Goals ready', value: String(input.goals.length) },
+      ],
     })
-  } else if (latest.weekStart < currentWeek) {
-    const daysAgo = diffDays(latest.checkinDate, todayIso())
+  } else if (schedule.isCheckinDue) {
     insights.push({
-      id: 'ins-checkin-due',
+      id: `ins-checkin-due-${schedule.mostRecentScheduledDate}`,
       type: 'warning',
-      title: 'Weekly check-in is due',
-      description: `Your last entry was ${daysAgo} day${daysAgo === 1 ? '' : 's'} ago (${latest.checkinDate}). Update this week’s numbers to compare your progress.`,
+      category: 'cadence',
+      title: schedule.isCheckinDayToday
+        ? `Hey — it's ${schedule.dayName}, time to check in`
+        : `Weekly check-in due (${schedule.dayName})`,
+      description:
+        'Being honest is painful, but we are in this together for the better. Do your check-in so you can see where things really stand.',
+      metric: schedule.isCheckinDayToday ? 'Today' : `${schedule.daysOverdue}d past`,
+      recommendation: 'Log your current pay, bank balances, and debt — no judgment, just clarity.',
+      actionLabel: 'Do Your Check-In',
+      actionHref: '/check-in',
+      details: [
+        { label: 'Scheduled day', value: `Every ${schedule.dayName}` },
+        { label: 'Last check-in', value: latest.checkinDate },
+        { label: 'Check-ins completed', value: String(input.checkins.length) },
+      ],
     })
   }
 
-  if (comparison) {
+  if (input.checkins.length >= 3) {
+    insights.push({
+      id: `ins-streak-${input.checkins.length}`,
+      type: 'success',
+      category: 'cadence',
+      title: `${input.checkins.length} weekly check-ins logged`,
+      description:
+        'Showing up consistently every week is the hardest habit in personal finance — and it gives your comparisons real momentum.',
+      metric: `${input.checkins.length} wks`,
+      recommendation: 'Keep the streak going by checking in on the same day each week.',
+      actionLabel: 'View History',
+      actionHref: '/check-in',
+      details: [
+        { label: 'Most recent', value: latest!.checkinDate },
+        { label: 'Earliest logged', value: input.checkins[input.checkins.length - 1]!.checkinDate },
+      ],
+    })
+  }
+
+  // ── 2. SUBSCRIPTIONS & RECURRING BILLS ───────────────────────────────────
+  const subsSortedByYear = [...activeSubsOnly].sort((a, b) => b.monthlyAmount - a.monthlyAmount)
+  if (activeSubsOnly.length >= 5) {
+    const yearlySubs = round2(monthlySubsOnly * 12)
+    const smallestTwo = [...activeSubsOnly].sort((a, b) => a.monthlyAmount - b.monthlyAmount).slice(0, 2)
+    const savingsCuttingTwo = round2(smallestTwo.reduce((s, x) => s + x.monthlyAmount * 12, 0))
+    const isSevere = activeSubsOnly.length >= 8
+
+    insights.push({
+      id: `ins-sub-overload-${activeSubsOnly.length}`,
+      type: isSevere ? 'alert' : 'warning',
+      category: 'subscriptions',
+      title: isSevere
+        ? `You have ${activeSubsOnly.length} active subscriptions — time for a hard audit`
+        : `${activeSubsOnly.length} active subscriptions — do you actually need all of these?`,
+      description: `You're paying $${monthlySubsOnly.toFixed(2)}/month ($${yearlySubs.toFixed(2)}/year) in non-bill subscriptions alone. Cutting even two smaller ones (${smallestTwo.map((s) => s.name).join(', ')}) saves $${savingsCuttingTwo.toFixed(2)}/year.`,
+      metric: `$${yearlySubs.toFixed(0)}/yr`,
+      recommendation: 'Audit every subscription below. Pause anything you have not used in the last 30 days.',
+      actionLabel: 'Audit Subscriptions',
+      actionHref: '/subscriptions',
+      details: subsSortedByYear.slice(0, 8).map((s) => ({
+        label: s.name,
+        value: `$${s.monthlyAmount.toFixed(2)}/mo`,
+        note: `$${(s.monthlyAmount * 12).toFixed(2)}/yr · ${s.category}`,
+      })),
+    })
+  }
+
+  // Duplicate / overlapping category subscriptions (e.g., 2+ Streaming services)
+  const subsByCategory = new Map<string, AppSubscription[]>()
+  for (const s of activeSubsOnly) {
+    const key = s.category.trim() || 'Other'
+    const arr = subsByCategory.get(key) ?? []
+    arr.push(s)
+    subsByCategory.set(key, arr)
+  }
+  for (const [cat, items] of subsByCategory.entries()) {
+    if (items.length < 2) continue
+    const catMonthly = round2(items.reduce((s, x) => s + x.monthlyAmount, 0))
+    const catYearly = round2(catMonthly * 12)
+    if (catMonthly < 15) continue
+    const catSlug = cat.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+    insights.push({
+      id: `ins-sub-overlap-${catSlug}-${items.length}`,
+      type: items.length >= 3 ? 'warning' : 'info',
+      category: 'subscriptions',
+      title: `${items.length} overlapping ${cat} subscriptions`,
+      description: `You're stacking ${items.map((i) => i.name).join(', ')} for $${catMonthly.toFixed(2)}/mo ($${catYearly.toFixed(2)}/yr). Rotating one at a time cuts this dramatically.`,
+      metric: `$${catMonthly.toFixed(2)}/mo`,
+      recommendation: `Pick the one ${cat} service you actually use this month and pause the rest.`,
+      actionLabel: 'Review Category',
+      actionHref: '/subscriptions',
+      details: items.map((s) => ({
+        label: s.name,
+        value: `$${s.monthlyAmount.toFixed(2)}/mo`,
+        note: `Next: ${s.effectiveNextDate}`,
+      })),
+    })
+  }
+
+  // Subscriptions as % of monthly pay
+  if (monthlyPay > 0 && monthlySubsOnly > 0) {
+    const subSharePct = (monthlySubsOnly / monthlyPay) * 100
+    if (subSharePct >= 10) {
+      insights.push({
+        id: `ins-sub-share-${Math.round(subSharePct)}`,
+        type: subSharePct >= 20 ? 'alert' : 'warning',
+        category: 'subscriptions',
+        title: `Subscriptions eat ${subSharePct.toFixed(1)}% of your pay`,
+        description: `Out of ~$${monthlyPay.toFixed(2)}/mo income, $${monthlySubsOnly.toFixed(2)} goes straight to subscriptions before rent, food, or debt.`,
+        metric: `${subSharePct.toFixed(1)}%`,
+        recommendation: 'Aim to keep discretionary subscriptions under 5–8% of take-home pay.',
+        actionLabel: 'Trim Subscriptions',
+        actionHref: '/subscriptions',
+        details: [
+          { label: 'Monthly subscriptions', value: `$${monthlySubsOnly.toFixed(2)}` },
+          { label: 'Monthly pay pace', value: `$${monthlyPay.toFixed(2)}` },
+          { label: 'Annual subscription cost', value: `$${(monthlySubsOnly * 12).toFixed(2)}` },
+        ],
+      })
+    }
+  }
+
+  // Total recurring burden (bills + subscriptions)
+  if (monthlyPay > 0 && monthlyAllRecurring > 0) {
+    const burdenPct = (monthlyAllRecurring / monthlyPay) * 100
+    if (burdenPct >= 55) {
+      insights.push({
+        id: `ins-recurring-burden-${Math.round(burdenPct)}`,
+        type: burdenPct >= 75 ? 'alert' : 'warning',
+        category: 'subscriptions',
+        title: `Fixed bills & subscriptions take ${burdenPct.toFixed(1)}% of income`,
+        description: `After $${monthlyAllRecurring.toFixed(2)}/mo in recurring obligations, only $${Math.max(0, monthlyPay - monthlyAllRecurring).toFixed(2)}/mo remains for groceries, gas, debt, and savings.`,
+        metric: `${burdenPct.toFixed(0)}% fixed`,
+        recommendation: 'Look for big recurring wins (insurance, phone plan, unused memberships) to free up breathing room.',
+        actionLabel: 'Inspect Bills',
+        actionHref: '/subscriptions',
+        details: [
+          { label: 'Recurring bills', value: `$${round2(activeItems.filter((s) => s.kind === 'bill').reduce((a, b) => a + b.monthlyAmount, 0)).toFixed(2)}/mo` },
+          { label: 'Subscriptions', value: `$${monthlySubsOnly.toFixed(2)}/mo` },
+          { label: 'Leftover monthly', value: `$${round2(monthlyPay - monthlyAllRecurring).toFixed(2)}/mo` },
+        ],
+      })
+    }
+  }
+
+  // Overdue bills / subscriptions
+  const overdueItems = activeItems.filter((s) => s.rawDaysUntilDue < 0)
+  if (overdueItems.length > 0) {
+    const sumOverdue = round2(overdueItems.reduce((s, x) => s + x.amount, 0))
+    insights.push({
+      id: `ins-overdue-bills-${overdueItems.map((o) => o.id).join('-')}`,
+      type: 'alert',
+      category: 'subscriptions',
+      title: `${overdueItems.length} overdue bill${overdueItems.length === 1 ? '' : 's'} need attention`,
+      description: `${overdueItems.map((o) => o.name).join(', ')} (${overdueItems.length === 1 ? 'is' : 'are'}) past due totaling $${sumOverdue.toFixed(2)}.`,
+      metric: `$${sumOverdue.toFixed(2)}`,
+      recommendation: 'Check these off as paid in your Weekly Check-In to advance their due dates, or update their dates.',
+      actionLabel: 'Mark Paid in Check-In',
+      actionHref: '/check-in',
+      details: overdueItems.map((o) => ({
+        label: o.name,
+        value: `$${o.amount.toFixed(2)}`,
+        note: `Due ${Math.abs(o.rawDaysUntilDue)} day${Math.abs(o.rawDaysUntilDue) === 1 ? '' : 's'} ago (${o.nextBillingDate})`,
+      })),
+    })
+  }
+
+  // Upcoming charges within 7 days
+  const upcomingSoon = activeItems.filter((s) => s.daysUntilNext <= 7)
+  if (upcomingSoon.length > 0) {
+    const sumSoon = round2(upcomingSoon.reduce((s, x) => s + x.amount, 0))
+    const shortCash = bankCash < sumSoon
+    insights.push({
+      id: `ins-subs-upcoming-${currentWeek}`,
+      type: shortCash ? 'alert' : 'info',
+      category: 'subscriptions',
+      title: shortCash
+        ? `Upcoming bills ($${sumSoon.toFixed(2)}) exceed your bank cash`
+        : `${upcomingSoon.length} recurring charge${upcomingSoon.length === 1 ? '' : 's'} due within 7 days`,
+      description: shortCash
+        ? `You have $${sumSoon.toFixed(2)} coming due within 7 days, but only $${bankCash.toFixed(2)} in bank accounts right now.`
+        : `${upcomingSoon.slice(0, 3).map((s) => s.name).join(', ')}${upcomingSoon.length > 3 ? ` +${upcomingSoon.length - 3} more` : ''} totaling $${sumSoon.toFixed(2)} coming up soon.`,
+      metric: `$${sumSoon.toFixed(2)}`,
+      recommendation: shortCash
+        ? 'Pause non-essential charges or move funds before these hit to avoid overdrafts or card creep.'
+        : 'Keep this amount reserved in checking until the charges clear.',
+      actionLabel: 'View Schedule',
+      actionHref: '/subscriptions',
+      details: upcomingSoon.map((s) => ({
+        label: s.name,
+        value: `$${s.amount.toFixed(2)}`,
+        note: s.daysUntilNext === 0 ? 'Due today' : `In ${s.daysUntilNext}d (${s.effectiveNextDate})`,
+      })),
+    })
+  }
+
+  // ── 3. SPENDING, CASHFLOW & NET WORTH ────────────────────────────────────
+  if (weeklyPay <= 0) {
+    insights.push({
+      id: 'ins-no-pay',
+      type: 'info',
+      category: 'cashflow',
+      title: 'Add your weekly or biweekly pay amount',
+      description: 'Without your pay pace, Spendful cannot calculate spending ratios, subscription burden, or goal feasibility.',
+      recommendation: 'Set your pay amount inside Weekly Check-In.',
+      actionLabel: 'Set Pay Amount',
+      actionHref: '/check-in',
+      details: [],
+    })
+  }
+
+  if (comparison && latest && previous) {
     if (comparison.netWorthDelta > 0) {
       insights.push({
-        id: 'ins-nw-up',
+        id: `ins-nw-up-${latest.checkinDate}-${latest.id}`,
         type: 'success',
-        title: `Net worth grew $${comparison.netWorthDelta.toFixed(2)}`,
-        description: `Compared to your check-in on ${comparison.previousCheckinDate}, your net worth moved from $${previous!.netWorth.toFixed(2)} to $${latest!.netWorth.toFixed(2)}.`,
+        category: 'cashflow',
+        title: `Net worth grew +$${comparison.netWorthDelta.toFixed(2)}`,
+        description: `Since ${comparison.previousCheckinDate}, net worth moved from $${previous.netWorth.toFixed(2)} to $${latest.netWorth.toFixed(2)}.`,
+        metric: `+$${comparison.netWorthDelta.toFixed(2)}`,
+        recommendation: 'Notice what worked this week — repeat that same discipline next week.',
+        actionLabel: 'View Trend',
+        actionHref: '/dashboard',
+        details: [
+          { label: 'Bank cash change', value: `${comparison.bankBalanceDelta >= 0 ? '+' : ''}$${comparison.bankBalanceDelta.toFixed(2)}` },
+          { label: 'Debt change', value: `${comparison.debtDelta >= 0 ? '+' : ''}$${comparison.debtDelta.toFixed(2)}` },
+          { label: 'Days between', value: `${comparison.daysBetween}d` },
+        ],
       })
     } else if (comparison.netWorthDelta < 0) {
       insights.push({
-        id: 'ins-nw-down',
+        id: `ins-nw-down-${latest.checkinDate}-${latest.id}`,
         type: 'warning',
+        category: 'cashflow',
         title: `Net worth dropped $${Math.abs(comparison.netWorthDelta).toFixed(2)}`,
-        description: `Your net worth went from $${previous!.netWorth.toFixed(2)} to $${latest!.netWorth.toFixed(2)} since ${comparison.previousCheckinDate}.`,
+        description: `Your net worth went from $${previous.netWorth.toFixed(2)} to $${latest.netWorth.toFixed(2)} since ${comparison.previousCheckinDate}.`,
+        metric: `-$${Math.abs(comparison.netWorthDelta).toFixed(2)}`,
+        recommendation: 'Check whether this was a planned bill/purchase or unplanned spending creep.',
+        actionLabel: 'Inspect Check-In',
+        actionHref: '/check-in',
+        details: [
+          { label: 'Pay received', value: `$${comparison.payReceived.toFixed(2)}` },
+          { label: 'Est. spending', value: `$${comparison.impliedSpending.toFixed(2)}` },
+          { label: 'Debt change', value: `${comparison.debtDelta >= 0 ? '+' : ''}$${comparison.debtDelta.toFixed(2)}` },
+        ],
       })
     }
 
-    if (comparison.debtDelta < 0) {
+    if (comparison.impliedSpending > weeklyPay && weeklyPay > 0) {
+      const overBy = round2(comparison.impliedSpending - weeklyPay)
       insights.push({
-        id: 'ins-debt-down',
+        id: `ins-overspend-${latest.checkinDate}-${latest.id}`,
+        type: comparison.impliedSpending > weeklyPay * 1.25 ? 'alert' : 'warning',
+        category: 'cashflow',
+        title: `Estimated spending topped your pay pace by $${overBy.toFixed(2)}`,
+        description: `Implied spending was $${comparison.impliedSpending.toFixed(2)} compared to your $${weeklyPay.toFixed(2)}/wk pay pace.`,
+        metric: `$${comparison.impliedSpending.toFixed(0)} spent`,
+        recommendation: 'Aim for a lighter spend week next check-in to rebuild the cushion.',
+        actionLabel: 'Review Weekly Plan',
+        actionHref: '/dashboard',
+        details: [
+          { label: 'Implied spending', value: `$${comparison.impliedSpending.toFixed(2)}` },
+          { label: 'Weekly pay pace', value: `$${weeklyPay.toFixed(2)}` },
+          { label: 'Over pace by', value: `$${overBy.toFixed(2)}` },
+        ],
+      })
+    } else if (comparison.impliedSavingsRate !== null && comparison.impliedSavingsRate >= 20) {
+      insights.push({
+        id: `ins-savings-rate-${latest.checkinDate}-${latest.id}`,
         type: 'success',
-        title: `Debt paid down by $${Math.abs(comparison.debtDelta).toFixed(2)}`,
-        description: `Great momentum — total debt decreased from $${previous!.totalDebt.toFixed(2)} to $${latest!.totalDebt.toFixed(2)}.`,
+        category: 'cashflow',
+        title: `Strong ${comparison.impliedSavingsRate.toFixed(1)}% weekly savings rate`,
+        description: `You kept $${comparison.netWorthDelta.toFixed(2)} of the $${comparison.payReceived.toFixed(2)} you logged this week.`,
+        metric: `${comparison.impliedSavingsRate.toFixed(0)}% saved`,
+        recommendation: 'Consider sweeping a slice of this surplus toward your top goal or highest-utilization card.',
+        actionLabel: 'Put Surplus to Work',
+        actionHref: '/goals',
+        details: [
+          { label: 'Pay entered', value: `$${comparison.payReceived.toFixed(2)}` },
+          { label: 'Est. spending', value: `$${comparison.impliedSpending.toFixed(2)}` },
+          { label: 'Kept (net worth Δ)', value: `+$${comparison.netWorthDelta.toFixed(2)}` },
+        ],
+      })
+    }
+  }
+
+  // Multi-week downward cash trend
+  if (latest && previous && third && latest.totalBankBalance < previous.totalBankBalance && previous.totalBankBalance < third.totalBankBalance) {
+    const twoWeekDrop = round2(third.totalBankBalance - latest.totalBankBalance)
+    insights.push({
+      id: `ins-cash-trend-down-${latest.checkinDate}`,
+      type: 'alert',
+      category: 'cashflow',
+      title: 'Bank cash dropped 2 check-ins in a row',
+      description: `Your total bank cash slid by $${twoWeekDrop.toFixed(2)} over your last two intervals ($${third.totalBankBalance.toFixed(2)} → $${latest.totalBankBalance.toFixed(2)}).`,
+      metric: `-$${twoWeekDrop.toFixed(0)}`,
+      recommendation: 'Spot what changed before this turns into a pattern — pause non-essential spending for a week.',
+      actionLabel: 'Compare Weeks',
+      actionHref: '/check-in',
+      details: [
+        { label: third.checkinDate, value: `$${third.totalBankBalance.toFixed(2)}` },
+        { label: previous.checkinDate, value: `$${previous.totalBankBalance.toFixed(2)}` },
+        { label: latest.checkinDate, value: `$${latest.totalBankBalance.toFixed(2)}` },
+      ],
+    })
+  }
+
+  // ── 4. DEBT & CREDIT HEALTH ──────────────────────────────────────────────
+  if (totalDebt === 0 && input.accounts.length > 0) {
+    insights.push({
+      id: 'ins-zero-debt',
+      type: 'success',
+      category: 'debt',
+      title: 'You are completely debt-free',
+      description: 'Zero credit card or loan balances tracked. Every dollar you earn can go toward living well and building wealth.',
+      metric: '$0 owed',
+      recommendation: 'Protect this freedom by keeping your emergency cash runway funded.',
+      actionLabel: 'View Goals',
+      actionHref: '/goals',
+      details: [],
+    })
+  }
+
+  if (comparison && latest && previous) {
+    if (comparison.debtDelta < 0) {
+      const twoWeekStreak = third ? previous.totalDebt < third.totalDebt : false
+      insights.push({
+        id: `ins-debt-down-${latest.checkinDate}-${latest.id}`,
+        type: 'success',
+        category: 'debt',
+        title: twoWeekStreak
+          ? `Debt down again (−$${Math.abs(comparison.debtDelta).toFixed(2)}) — 2-week streak`
+          : `Debt paid down by $${Math.abs(comparison.debtDelta).toFixed(2)}`,
+        description: `Total debt fell from $${previous.totalDebt.toFixed(2)} to $${latest.totalDebt.toFixed(2)}.`,
+        metric: `-$${Math.abs(comparison.debtDelta).toFixed(2)}`,
+        recommendation: 'Every dollar cut from debt shrinks future interest and buys back freedom.',
+        actionLabel: 'Track Payoff',
+        actionHref: '/goals',
+        details: comparison.items.debts
+          .filter((d) => d.delta !== null && d.delta !== 0)
+          .map((d) => ({
+            label: d.label,
+            value: `${d.delta! > 0 ? '+' : ''}$${d.delta!.toFixed(2)}`,
+            note: `Now $${d.currentAmount.toFixed(2)}`,
+          })),
       })
     } else if (comparison.debtDelta > 0) {
+      const grew = comparison.items.debts.filter((d) => d.delta !== null && d.delta > 0)
       insights.push({
-        id: 'ins-debt-up',
+        id: `ins-debt-up-${latest.checkinDate}-${latest.id}`,
         type: 'alert',
+        category: 'debt',
         title: `Debt increased by $${comparison.debtDelta.toFixed(2)}`,
-        description: `Total debt rose from $${previous!.totalDebt.toFixed(2)} to $${latest!.totalDebt.toFixed(2)} compared to last check-in.`,
+        description: `Total debt climbed from $${previous.totalDebt.toFixed(2)} to $${latest.totalDebt.toFixed(2)}${grew.length > 0 ? ` (${grew.map((g) => g.label).join(', ')})` : ''}.`,
+        metric: `+$${comparison.debtDelta.toFixed(2)}`,
+        recommendation: 'Avoid putting new discretionary spend on cards carrying a balance while paying them down.',
+        actionLabel: 'Review Debts',
+        actionHref: '/accounts',
+        details: grew.map((d) => ({
+          label: d.label,
+          value: `+$${d.delta!.toFixed(2)}`,
+          note: `$${d.previousAmount?.toFixed(2) ?? '0'} → $${d.currentAmount.toFixed(2)}`,
+        })),
       })
     }
+  }
 
-    if (comparison.impliedSpending > input.paySettings.weeklyPayEquivalent && input.paySettings.weeklyPayEquivalent > 0) {
+  for (const card of input.accounts.filter((a) => a.type === 'credit_card' && a.maxLimit && a.maxLimit > 0)) {
+    const util = (card.balance / card.maxLimit!) * 100
+    if (util >= 30) {
+      const payToThirty = round2(Math.max(0, card.balance - card.maxLimit! * 0.3))
       insights.push({
-        id: 'ins-overspend',
-        type: 'alert',
-        title: 'Estimated spending exceeded weekly pay pace',
-        description: `Implied spending was $${comparison.impliedSpending.toFixed(2)} compared to your $${input.paySettings.weeklyPayEquivalent.toFixed(2)}/wk pay pace.`,
+        id: `ins-high-util-${card.id}-${Math.floor(util / 10) * 10}`,
+        type: util >= 70 ? 'alert' : 'warning',
+        category: 'debt',
+        title: `${card.name} is at ${util.toFixed(1)}% utilization`,
+        description: `You're using $${card.balance.toFixed(2)} of your $${card.maxLimit!.toFixed(2)} limit. Paying $${payToThirty.toFixed(2)} gets it back under 30%.`,
+        metric: `${util.toFixed(0)}% used`,
+        recommendation: 'Keeping cards under 30% utilization reduces interest drag and helps protect your credit score.',
+        actionLabel: 'View Card',
+        actionHref: '/accounts',
+        details: [
+          { label: 'Balance owed', value: `$${card.balance.toFixed(2)}` },
+          { label: 'Credit limit', value: `$${card.maxLimit!.toFixed(2)}` },
+          { label: 'Needed to hit 30%', value: `$${payToThirty.toFixed(2)}` },
+        ],
       })
     }
   }
 
-  const upcomingSoon = input.subscriptions.filter((s) => s.isActive && s.daysUntilNext <= 7)
-  if (upcomingSoon.length > 0) {
-    const sumSoon = round2(upcomingSoon.reduce((s, x) => s + x.amount, 0))
-    const names = upcomingSoon.slice(0, 3).map((s) => s.name).join(', ')
+  if (totalDebt > 0 && (bankCash <= 0 || totalDebt / Math.max(1, bankCash) >= 2)) {
     insights.push({
-      id: 'ins-subs-upcoming',
+      id: `ins-debt-to-cash-${Math.round(totalDebt / Math.max(1, bankCash))}`,
+      type: 'warning',
+      category: 'debt',
+      title: bankCash <= 0 ? 'Debt with no cash cushion' : `Debt is ${(totalDebt / bankCash).toFixed(1)}× your bank cash`,
+      description: `You owe $${totalDebt.toFixed(2)} against $${bankCash.toFixed(2)} in bank accounts. Build a small starter emergency buffer while steadily lowering high-interest balances.`,
+      metric: bankCash > 0 ? `${(totalDebt / bankCash).toFixed(1)}× ratio` : 'No buffer',
+      recommendation: 'Balance a starter cash cushion ($1,000+) alongside disciplined weekly debt payments.',
+      actionLabel: 'Accounts & Debt',
+      actionHref: '/accounts',
+      details: [
+        { label: 'Total debt', value: `$${totalDebt.toFixed(2)}` },
+        { label: 'Total bank cash', value: `$${bankCash.toFixed(2)}` },
+        { label: 'Net worth', value: `$${round2(bankCash - totalDebt).toFixed(2)}` },
+      ],
+    })
+  }
+
+  // Credit cards due within 7 days
+  const todayDay = new Date().getUTCDate()
+  for (const card of input.accounts.filter((a) => a.type === 'credit_card' && a.balance > 0 && a.dueDay)) {
+    const dueIn = card.dueDay! >= todayDay ? card.dueDay! - todayDay : 31 - todayDay + card.dueDay!
+    if (dueIn <= 7) {
+      insights.push({
+        id: `ins-card-due-${card.id}-${currentWeek}`,
+        type: 'warning',
+        category: 'debt',
+        title: `${card.name} payment due in ${dueIn === 0 ? 'less than a day' : `${dueIn} day${dueIn === 1 ? '' : 's'}`}`,
+        description: `Balance owed is $${card.balance.toFixed(2)} (due monthly on day ${card.dueDay}). Don't miss the minimum or statement payment.`,
+        metric: dueIn === 0 ? 'Due today' : `In ${dueIn}d`,
+        recommendation: 'Verify payment is scheduled before the cutoff to avoid late fees and penalty APR.',
+        actionLabel: 'View Accounts',
+        actionHref: '/accounts',
+        details: [
+          { label: 'Current balance', value: `$${card.balance.toFixed(2)}` },
+          { label: 'Due day', value: `Day ${card.dueDay}` },
+        ],
+      })
+    }
+  }
+
+  // ── 5. EMERGENCY RUNWAY ──────────────────────────────────────────────────
+  if (weeklyAllRecurring > 0 && input.accounts.length > 0) {
+    const runwayWeeks = bankCash / weeklyAllRecurring
+    if (runwayWeeks < 4) {
+      insights.push({
+        id: `ins-runway-low-${Math.floor(runwayWeeks)}`,
+        type: runwayWeeks < 2 ? 'alert' : 'warning',
+        category: 'runway',
+        title: `Cash runway covers only ${runwayWeeks.toFixed(1)} weeks of recurring bills`,
+        description: `At $${weeklyAllRecurring.toFixed(2)}/wk in bills & subscriptions, $${bankCash.toFixed(2)} in bank cash leaves very little margin for surprises.`,
+        metric: `${runwayWeeks.toFixed(1)} wks`,
+        recommendation: 'Prioritize growing a 4-week starter buffer, then aim for 12+ weeks of essentials.',
+        actionLabel: 'Build Buffer Goal',
+        actionHref: '/goals',
+        details: [
+          { label: 'Bank cash', value: `$${bankCash.toFixed(2)}` },
+          { label: 'Weekly recurring cost', value: `$${weeklyAllRecurring.toFixed(2)}/wk` },
+          { label: 'Target 12-week buffer', value: `$${round2(weeklyAllRecurring * 12).toFixed(2)}` },
+        ],
+      })
+    } else if (runwayWeeks >= 12) {
+      insights.push({
+        id: 'ins-runway-strong',
+        type: 'success',
+        category: 'runway',
+        title: `Solid ${Math.round(runwayWeeks)}-week recurring bill runway`,
+        description: `Your bank cash ($${bankCash.toFixed(2)}) covers over ${(runwayWeeks / WEEKS_PER_MONTH).toFixed(1)} months of your tracked bills and subscriptions.`,
+        metric: `${Math.round(runwayWeeks)} wks`,
+        recommendation: 'Great cushion — you can safely direct extra cash toward debt payoff or bigger goals.',
+        actionLabel: 'Review Goals',
+        actionHref: '/goals',
+        details: [
+          { label: 'Bank cash', value: `$${bankCash.toFixed(2)}` },
+          { label: 'Monthly recurring', value: `$${monthlyAllRecurring.toFixed(2)}/mo` },
+        ],
+      })
+    }
+  }
+
+  // ── 6. GOALS & DISCIPLINE ────────────────────────────────────────────────
+  if (input.goals.length === 0) {
+    insights.push({
+      id: 'ins-no-goals',
       type: 'info',
-      title: `${upcomingSoon.length} recurring charge${upcomingSoon.length === 1 ? '' : 's'} due within 7 days`,
-      description: `${names}${upcomingSoon.length > 3 ? ` +${upcomingSoon.length - 3} more` : ''} totaling $${sumSoon.toFixed(2)} coming up soon.`,
+      category: 'goals',
+      title: 'Set your first savings or debt payoff goal',
+      description: 'Money without a target disappears. Giving your extra cash a clear goal makes weekly check-ins stick.',
+      recommendation: 'Create an Emergency Fund or link a credit card payoff goal.',
+      actionLabel: 'Create Goal',
+      actionHref: '/goals',
+      details: [],
     })
+  } else {
+    const totalWeeklyGoalTargets = round2(input.goals.reduce((s, g) => s + g.weeklyContribution, 0))
+    if (weeklyPay > 0 && totalWeeklyGoalTargets + weeklyAllRecurring > weeklyPay) {
+      const gap = round2(totalWeeklyGoalTargets + weeklyAllRecurring - weeklyPay)
+      insights.push({
+        id: `ins-goals-overcommitted-${Math.round(gap)}`,
+        type: 'warning',
+        category: 'goals',
+        title: 'Your weekly goal targets exceed your free cash',
+        description: `Recurring bills ($${weeklyAllRecurring.toFixed(2)}/wk) plus goal targets ($${totalWeeklyGoalTargets.toFixed(2)}/wk) overshoot your $${weeklyPay.toFixed(2)}/wk pay pace by $${gap.toFixed(2)}/wk.`,
+        metric: `-$${gap.toFixed(0)}/wk gap`,
+        recommendation: 'Lower weekly targets to a sustainable number you can actually hit every week without burning out.',
+        actionLabel: 'Adjust Goals',
+        actionHref: '/goals',
+        details: [
+          { label: 'Weekly pay pace', value: `$${weeklyPay.toFixed(2)}` },
+          { label: 'Weekly bills & subs', value: `$${weeklyAllRecurring.toFixed(2)}` },
+          { label: 'Weekly goal targets', value: `$${totalWeeklyGoalTargets.toFixed(2)}` },
+        ],
+      })
+    }
+
+    for (const goal of input.goals) {
+      const pct = goal.targetAmount > 0 ? (goal.currentAmount / goal.targetAmount) * 100 : 0
+      if (pct >= 100) {
+        insights.push({
+          id: `ins-goal-done-${goal.id}`,
+          type: 'success',
+          category: 'goals',
+          title: `Goal achieved: ${goal.name}!`,
+          description:
+            goal.type === 'debt_payoff'
+              ? `You hit 100% on ${goal.name}. You followed through with discipline and freed yourself from this balance.`
+              : `You reached your $${goal.targetAmount.toFixed(2)} target for ${goal.name}.`,
+          metric: '100%',
+          recommendation: 'Celebrate the win, then decide where that weekly contribution should go next.',
+          actionLabel: 'View Goals',
+          actionHref: '/goals',
+          details: [
+            { label: 'Target', value: `$${goal.targetAmount.toFixed(2)}` },
+            { label: 'Completed', value: `$${goal.currentAmount.toFixed(2)}` },
+          ],
+        })
+      } else if (pct >= 80) {
+        insights.push({
+          id: `ins-goal-near-${goal.id}`,
+          type: 'success',
+          category: 'goals',
+          title: `Almost there: ${goal.name} (${pct.toFixed(0)}%)`,
+          description: `Only $${round2(goal.targetAmount - goal.currentAmount).toFixed(2)} left to cross the finish line.`,
+          metric: `${pct.toFixed(0)}%`,
+          recommendation: 'Stay locked in — the last 20% feels amazing.',
+          actionLabel: 'View Goal',
+          actionHref: '/goals',
+          details: [
+            { label: 'Progress', value: `$${goal.currentAmount.toFixed(2)} / $${goal.targetAmount.toFixed(2)}` },
+            { label: 'Remaining', value: `$${round2(goal.targetAmount - goal.currentAmount).toFixed(2)}` },
+          ],
+        })
+      } else if (goal.status === 'behind') {
+        insights.push({
+          id: `ins-goal-behind-${goal.id}`,
+          type: 'warning',
+          category: 'goals',
+          title: `Goal behind schedule: ${goal.name}`,
+          description: `At $${goal.weeklyContribution.toFixed(2)}/week, you may miss your target date of ${goal.deadline ?? 'your deadline'}.`,
+          metric: `${pct.toFixed(0)}%`,
+          recommendation: 'Either bump your weekly contribution slightly or extend the deadline to something realistic.',
+          actionLabel: 'Edit Goal',
+          actionHref: '/goals',
+          details: [
+            { label: 'Progress', value: `$${goal.currentAmount.toFixed(2)} / $${goal.targetAmount.toFixed(2)}` },
+            { label: 'Weekly target', value: `$${goal.weeklyContribution.toFixed(2)}/wk` },
+            { label: 'Deadline', value: goal.deadline ?? 'None' },
+          ],
+        })
+      }
+    }
   }
 
-  const highUtilCard = input.accounts
-    .filter((a) => a.type === 'credit_card' && a.maxLimit && a.maxLimit > 0)
-    .map((a) => ({ account: a, util: (a.balance / (a.maxLimit ?? 1)) * 100 }))
-    .sort((a, b) => b.util - a.util)[0]
-  if (highUtilCard && highUtilCard.util >= 30) {
-    insights.push({
-      id: 'ins-high-util',
-      type: 'warning',
-      title: `High utilization on ${highUtilCard.account.name}`,
-      description: `${highUtilCard.util.toFixed(1)}% of your $${highUtilCard.account.maxLimit?.toFixed(2)} credit limit is used. Keeping it under 30% helps lower interest and protect credit.`,
-    })
+  // Sort: alerts first, then warnings, info, successes
+  const order = { alert: 0, warning: 1, info: 2, success: 3 }
+  return insights.sort((a, b) => order[a.type] - order[b.type])
+}
+
+function computeHealthScore(input: {
+  accounts: AppAccount[]
+  goals: AppGoal[]
+  subscriptions: AppSubscription[]
+  checkins: CheckinDTO[]
+  paySettings: AppPaySettings
+}): { score: number; label: string; factors: Array<{ label: string; status: 'good' | 'warn' | 'alert'; detail: string }> } {
+  let score = 50
+  const factors: Array<{ label: string; status: 'good' | 'warn' | 'alert'; detail: string }> = []
+
+  const bankCash = input.accounts.filter((a) => !isDebtType(a.type)).reduce((s, a) => s + a.balance, 0)
+  const totalDebt = input.accounts.filter((a) => isDebtType(a.type)).reduce((s, a) => s + Math.max(0, a.balance), 0)
+  const activeSubs = input.subscriptions.filter((s) => s.isActive && s.kind === 'subscription')
+  const weeklyRecurring = input.subscriptions.filter((s) => s.isActive).reduce((s, x) => s + x.weeklyAmount, 0)
+  const monthlyPay = input.paySettings.weeklyPayEquivalent * WEEKS_PER_MONTH
+
+  // Runway
+  if (weeklyRecurring > 0) {
+    const weeks = bankCash / weeklyRecurring
+    if (weeks >= 12) {
+      score += 18
+      factors.push({ label: 'Cash Runway', status: 'good', detail: `${Math.round(weeks)} wks covered` })
+    } else if (weeks >= 4) {
+      score += 8
+      factors.push({ label: 'Cash Runway', status: 'warn', detail: `${weeks.toFixed(1)} wks covered` })
+    } else {
+      score -= 12
+      factors.push({ label: 'Cash Runway', status: 'alert', detail: `${weeks.toFixed(1)} wks covered` })
+    }
   }
 
-  const behindGoal = input.goals.find((g) => g.status === 'behind')
-  if (behindGoal) {
-    insights.push({
-      id: 'ins-goal-behind',
-      type: 'warning',
-      title: `Goal behind schedule: ${behindGoal.name}`,
-      description: `At $${behindGoal.weeklyContribution.toFixed(2)}/week, you may miss your target date of ${behindGoal.deadline ?? 'soon'}.`,
-    })
+  // Debt health
+  if (totalDebt === 0 && input.accounts.length > 0) {
+    score += 18
+    factors.push({ label: 'Debt', status: 'good', detail: 'Debt-free' })
+  } else if (totalDebt > 0) {
+    const maxUtil = input.accounts
+      .filter((a) => a.type === 'credit_card' && a.maxLimit && a.maxLimit > 0)
+      .reduce((m, c) => Math.max(m, (c.balance / c.maxLimit!) * 100), 0)
+    if (maxUtil >= 70) {
+      score -= 15
+      factors.push({ label: 'Card Utilization', status: 'alert', detail: `Peak ${maxUtil.toFixed(0)}%` })
+    } else if (maxUtil >= 30) {
+      score -= 6
+      factors.push({ label: 'Card Utilization', status: 'warn', detail: `Peak ${maxUtil.toFixed(0)}%` })
+    } else {
+      score += 8
+      factors.push({ label: 'Card Utilization', status: 'good', detail: 'Under 30%' })
+    }
   }
 
-  return insights
+  // Subscriptions load
+  const monthlySubs = activeSubs.reduce((s, x) => s + x.monthlyAmount, 0)
+  if (activeSubs.length >= 8 || (monthlyPay > 0 && monthlySubs / monthlyPay >= 0.2)) {
+    score -= 12
+    factors.push({ label: 'Subscriptions', status: 'alert', detail: `${activeSubs.length} active ($${monthlySubs.toFixed(0)}/mo)` })
+  } else if (activeSubs.length >= 5 || (monthlyPay > 0 && monthlySubs / monthlyPay >= 0.1)) {
+    score -= 5
+    factors.push({ label: 'Subscriptions', status: 'warn', detail: `${activeSubs.length} active ($${monthlySubs.toFixed(0)}/mo)` })
+  } else {
+    score += 8
+    factors.push({ label: 'Subscriptions', status: 'good', detail: `${activeSubs.length} active ($${monthlySubs.toFixed(0)}/mo)` })
+  }
+
+  // Check-in consistency
+  if (input.checkins.length >= 3) {
+    score += 10
+    factors.push({ label: 'Tracking Habit', status: 'good', detail: `${input.checkins.length} check-ins` })
+  } else if (input.checkins.length >= 1) {
+    score += 4
+    factors.push({ label: 'Tracking Habit', status: 'warn', detail: `${input.checkins.length} check-in${input.checkins.length === 1 ? '' : 's'}` })
+  } else {
+    factors.push({ label: 'Tracking Habit', status: 'warn', detail: 'No check-ins yet' })
+  }
+
+  const finalScore = Math.max(0, Math.min(100, Math.round(score)))
+  const label = finalScore >= 80 ? 'Strong' : finalScore >= 60 ? 'Steady' : finalScore >= 40 ? 'Needs Focus' : 'At Risk'
+  return { score: finalScore, label, factors }
 }
 
 // ─── Health check ───────────────────────────────────────────────────────────
@@ -1171,8 +1854,9 @@ api.put('/pay-settings', async (c) => {
   const payFrequency: PayFrequency = body?.payFrequency === 'biweekly' ? 'biweekly' : 'weekly'
   const payAmount = Math.max(0, safeNumber(body?.payAmount))
   const nextPayDate = body?.nextPayDate === null ? null : isIsoDate(body?.nextPayDate) ? body.nextPayDate : undefined
+  const checkinDay = body?.checkinDay !== undefined ? safeCheckinDay(body.checkinDay, 0) : undefined
 
-  const paySettings = await upsertUserPaySettings(user.id, { payAmount, payFrequency, nextPayDate })
+  const paySettings = await upsertUserPaySettings(user.id, { payAmount, payFrequency, nextPayDate, checkinDay })
   return c.json({ paySettings })
 })
 
@@ -1547,7 +2231,8 @@ api.get('/checkins/latest', async (c) => {
   const previous = checkins[1] ?? null
   const comparison = latest && previous ? compareCheckins(latest, previous) : null
   const currentWeekStart = getWeekStartIso(todayIso())
-  const hasCurrentWeekCheckin = latest ? latest.weekStart === currentWeekStart : false
+  const schedule = computeCheckinSchedule(paySettings.checkinDay, latest?.checkinDate ?? null)
+  const hasCurrentWeekCheckin = schedule.completedThisCycle
   const daysSinceLastCheckin = latest ? diffDays(latest.checkinDate, todayIso()) : null
 
   return c.json({
@@ -1556,6 +2241,7 @@ api.get('/checkins/latest', async (c) => {
     comparison,
     currentWeekStart,
     hasCurrentWeekCheckin,
+    schedule,
     daysSinceLastCheckin,
     checkinCount: checkins.length,
     paySettings,
@@ -1578,10 +2264,13 @@ api.post('/checkins', async (c) => {
   const weeklyPayEquivalent = computeWeeklyPayEquivalent(payAmount, payFrequency)
   const notes = typeof body?.notes === 'string' && body.notes.trim() ? body.notes.trim() : null
 
-  // Save pay settings
+  const checkinDay = body?.checkinDay !== undefined ? safeCheckinDay(body.checkinDay, 0) : undefined
+
+  // Save pay & check-in schedule settings
   await upsertUserPaySettings(user.id, {
     payAmount,
     payFrequency,
+    checkinDay,
   })
 
   const snapshotItems: Array<{
@@ -2007,7 +2696,8 @@ api.get('/overview', async (c) => {
   const previous = checkins[1] ?? null
   const comparison = latest && previous ? compareCheckins(latest, previous) : null
   const currentWeekStart = getWeekStartIso(todayIso())
-  const hasCurrentWeekCheckin = latest ? latest.weekStart === currentWeekStart : false
+  const schedule = computeCheckinSchedule(paySettings.checkinDay, latest?.checkinDate ?? null)
+  const hasCurrentWeekCheckin = schedule.completedThisCycle
   const daysSinceLastCheckin = latest ? diffDays(latest.checkinDate, todayIso()) : null
 
   return c.json({
@@ -2025,6 +2715,7 @@ api.get('/overview', async (c) => {
     checkinCount: checkins.length,
     currentWeekStart,
     hasCurrentWeekCheckin,
+    schedule,
     daysSinceLastCheckin,
     latestCheckin: latest,
     previousCheckin: previous,
@@ -2060,6 +2751,58 @@ api.get('/insights', async (c) => {
   const user = await getSessionUser(c)
   if (!user) return c.json({ error: 'Unauthorized', insights: [] }, 401)
 
+  const [accounts, goals, subscriptions, checkins, paySettings, ackRows] = await Promise.all([
+    getUserAccounts(user.id),
+    getUserGoals(user.id),
+    getUserSubscriptions(user.id),
+    getUserCheckins(user.id),
+    getUserPaySettings(user.id),
+    appDb.insightAcknowledgments.get({ userId: user.id }),
+  ])
+
+  const ackMap = new Map<string, InsightAckStatus>()
+  for (const row of ackRows) {
+    ackMap.set(String(row.insightKey), row.status as InsightAckStatus)
+  }
+
+  const rawInsights = buildInsights({ accounts, goals, subscriptions, checkins, paySettings })
+  const insights: AppInsight[] = rawInsights.map((ins) => {
+    const canDismiss = isDismissibleInsight(ins)
+    const savedStatus = ackMap.get(ins.id) ?? 'active'
+    return {
+      ...ins,
+      canDismiss,
+      // Urgent / non-dismissible insights can never stay hidden as dismissed
+      status: !canDismiss && savedStatus === 'dismissed' ? 'acknowledged' : savedStatus,
+    }
+  })
+
+  const health = computeHealthScore({ accounts, goals, subscriptions, checkins, paySettings })
+
+  return c.json({
+    insights,
+    health,
+    summary: {
+      total: insights.length,
+      active: insights.filter((i) => i.status === 'active').length,
+      acknowledged: insights.filter((i) => i.status === 'acknowledged').length,
+      dismissed: insights.filter((i) => i.status === 'dismissed').length,
+      alerts: insights.filter((i) => i.status === 'active' && i.type === 'alert').length,
+      locked: insights.filter((i) => !i.canDismiss).length,
+    },
+  })
+})
+
+api.post('/insights/:key/status', async (c) => {
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+
+  const insightKey = decodeURIComponent(c.req.param('key'))
+  const body = await c.req.json()
+  const requested: InsightAckStatus =
+    body?.status === 'dismissed' || body?.status === 'active' ? body.status : 'acknowledged'
+
+  // Check if this insight is allowed to be cleared/dismissed
   const [accounts, goals, subscriptions, checkins, paySettings] = await Promise.all([
     getUserAccounts(user.id),
     getUserGoals(user.id),
@@ -2067,10 +2810,56 @@ api.get('/insights', async (c) => {
     getUserCheckins(user.id),
     getUserPaySettings(user.id),
   ])
+  const match = buildInsights({ accounts, goals, subscriptions, checkins, paySettings }).find(
+    (i) => i.id === insightKey,
+  )
+  const canDismiss = match ? isDismissibleInsight(match) : !insightKey.startsWith('ins-high-util-')
+  const status: InsightAckStatus = requested === 'dismissed' && !canDismiss ? 'acknowledged' : requested
 
-  return c.json({
-    insights: buildInsights({ accounts, goals, subscriptions, checkins, paySettings }),
-  })
+  const existing = await appDb.insightAcknowledgments.getOne({ userId: user.id, insightKey })
+  if (status === 'active') {
+    if (existing) await appDb.insightAcknowledgments.delete(existing.id)
+  } else if (existing) {
+    await appDb.insightAcknowledgments.update(existing.id, { status })
+  } else {
+    await appDb.insightAcknowledgments.create({ userId: user.id, insightKey, status })
+  }
+
+  return c.json({ ok: true, id: insightKey, status, canDismiss })
+})
+
+api.post('/insights/acknowledge-all', async (c) => {
+  const user = await getSessionUser(c)
+  if (!user) return c.json({ error: 'Unauthorized' }, 401)
+
+  const body = await c.req.json().catch(() => ({}))
+  const keys = Array.isArray(body?.keys) ? body.keys.map(String) : []
+  const requested: InsightAckStatus = body?.status === 'dismissed' ? 'dismissed' : 'acknowledged'
+
+  const [accounts, goals, subscriptions, checkins, paySettings] = await Promise.all([
+    getUserAccounts(user.id),
+    getUserGoals(user.id),
+    getUserSubscriptions(user.id),
+    getUserCheckins(user.id),
+    getUserPaySettings(user.id),
+  ])
+  const currentMap = new Map(
+    buildInsights({ accounts, goals, subscriptions, checkins, paySettings }).map((i) => [i.id, i]),
+  )
+
+  for (const insightKey of keys) {
+    const match = currentMap.get(insightKey)
+    const canDismiss = match ? isDismissibleInsight(match) : !insightKey.startsWith('ins-high-util-')
+    const status: InsightAckStatus = requested === 'dismissed' && !canDismiss ? 'acknowledged' : requested
+    const existing = await appDb.insightAcknowledgments.getOne({ userId: user.id, insightKey })
+    if (existing) {
+      await appDb.insightAcknowledgments.update(existing.id, { status })
+    } else {
+      await appDb.insightAcknowledgments.create({ userId: user.id, insightKey, status })
+    }
+  }
+
+  return c.json({ ok: true, count: keys.length })
 })
 
 api.get('/planner/recommendation', async (c) => {

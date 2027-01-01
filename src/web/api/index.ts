@@ -17,6 +17,18 @@ export type PaySettings = {
   payFrequency: PayFrequency
   weeklyPayEquivalent: number
   nextPayDate: string | null
+  checkinDay: number
+}
+
+export type CheckinSchedule = {
+  checkinDay: number
+  dayName: string
+  mostRecentScheduledDate: string
+  nextCheckinDate: string
+  isCheckinDayToday: boolean
+  isCheckinDue: boolean
+  daysOverdue: number
+  completedThisCycle: boolean
 }
 
 export type AppAccount = {
@@ -160,6 +172,7 @@ export type OverviewResponse = {
   checkinCount: number
   currentWeekStart: string
   hasCurrentWeekCheckin: boolean
+  schedule: CheckinSchedule
   daysSinceLastCheckin: number | null
   latestCheckin: WeeklyCheckin | null
   previousCheckin: WeeklyCheckin | null
@@ -179,11 +192,45 @@ export type HistoryPoint = {
   goalsCurrent: number
 }
 
+export type InsightCategory = 'subscriptions' | 'debt' | 'cashflow' | 'runway' | 'goals' | 'cadence'
+export type InsightAckStatus = 'active' | 'acknowledged' | 'dismissed'
+
+export type InsightDetail = {
+  label: string
+  value: string
+  note?: string
+}
+
 export type Insight = {
   id: string
   type: 'alert' | 'warning' | 'success' | 'info'
+  category: InsightCategory
   title: string
   description: string
+  metric?: string
+  recommendation?: string
+  actionLabel?: string
+  actionHref?: string
+  details: InsightDetail[]
+  canDismiss: boolean
+  status: InsightAckStatus
+}
+
+export type InsightsDashboardResponse = {
+  insights: Insight[]
+  health: {
+    score: number
+    label: string
+    factors: Array<{ label: string; status: 'good' | 'warn' | 'alert'; detail: string }>
+  }
+  summary: {
+    total: number
+    active: number
+    acknowledged: number
+    dismissed: number
+    alerts: number
+    locked: number
+  }
 }
 
 export type PlannerRecommendation = {
@@ -262,6 +309,7 @@ export async function savePaySettings(data: {
   payAmount: number
   payFrequency: PayFrequency
   nextPayDate?: string | null
+  checkinDay?: number
 }) {
   const res = await api.put('/pay-settings', data)
   return res.data.paySettings as PaySettings
@@ -414,6 +462,7 @@ export async function fetchLatestCheckinState() {
     comparison: CheckinComparison | null
     currentWeekStart: string
     hasCurrentWeekCheckin: boolean
+    schedule: CheckinSchedule
     daysSinceLastCheckin: number | null
     checkinCount: number
     paySettings: PaySettings
@@ -427,6 +476,7 @@ export async function submitWeeklyCheckin(payload: {
   checkinDate: string
   payAmount: number
   payFrequency: PayFrequency
+  checkinDay?: number
   gotPaidThisWeek: boolean
   notes?: string
   bankAccounts: Array<{
@@ -517,7 +567,22 @@ export async function fetchHistory(limit = 12) {
 
 export async function fetchInsights() {
   const res = await api.get('/insights')
-  return res.data.insights as Insight[]
+  const all = (res.data.insights ?? []) as Insight[]
+  // Keep urgent non-dismissible items visible even when acknowledged so they aren't forgotten.
+  return all.filter((i) => i.status === 'active' || (i.status === 'acknowledged' && !i.canDismiss))
+}
+
+export async function fetchInsightsDashboard() {
+  const res = await api.get('/insights')
+  return res.data as InsightsDashboardResponse
+}
+
+export async function setInsightStatus(id: string, status: InsightAckStatus) {
+  await api.post(`/insights/${encodeURIComponent(id)}/status`, { status })
+}
+
+export async function bulkSetInsightStatus(keys: string[], status: 'acknowledged' | 'dismissed') {
+  await api.post('/insights/acknowledge-all', { keys, status })
 }
 
 export async function fetchPlannerRecommendation(bankBalance?: number) {

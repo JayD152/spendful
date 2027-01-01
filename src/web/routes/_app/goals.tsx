@@ -16,6 +16,8 @@ import {
   Link2,
   Layers,
   SlidersHorizontal,
+  ShieldCheck,
+  Flame,
 } from 'lucide-react'
 import {
   createGoal,
@@ -365,12 +367,23 @@ function GoalModal({
     initial ? String(initial.weeklyContribution) : '',
   )
   const [deadline, setDeadline] = useState(initial?.deadline ?? '')
+  const [commitmentAffirmed, setCommitmentAffirmed] = useState(false)
+  const [showCommitmentModal, setShowCommitmentModal] = useState(false)
+  const [saveAfterAffirm, setSaveAfterAffirm] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   const allCardsBalance = creditCards.reduce((sum, c) => sum + Math.max(0, c.balance), 0)
   const selectedCard = creditCards.find((c) => String(c.id) === linkedAccountId) ?? null
   const isLinkedDebt = type === 'debt_payoff' && debtScope !== 'custom'
+
+  const previewAmount = isLinkedDebt
+    ? Number(targetAmount || '0') > 0
+      ? Number(targetAmount)
+      : debtScope === 'all_credit_cards'
+        ? allCardsBalance
+        : selectedCard?.balance ?? 0
+    : Number(targetAmount || '0')
 
   function selectScope(nextScope: GoalDebtScope) {
     setDebtScope(nextScope)
@@ -384,23 +397,26 @@ function GoalModal({
     }
   }
 
-  async function handleSubmit() {
+  function validateForm(): number | null {
     if (!name.trim()) {
       setFormError('Please enter a goal name.')
-      return
+      return null
     }
     if (type === 'debt_payoff' && debtScope === 'account' && !linkedAccountId) {
       setFormError('Select a credit card account or switch to Custom amount.')
-      return
+      return null
     }
 
     const parsedTarget = Number(targetAmount || '0')
     if (!isLinkedDebt && (!Number.isFinite(parsedTarget) || parsedTarget <= 0)) {
       setFormError('Enter a target amount greater than 0.')
-      return
+      return null
     }
-
     setFormError(null)
+    return parsedTarget
+  }
+
+  async function saveGoal(parsedTarget: number) {
     setSaving(true)
     try {
       const payload = {
@@ -426,6 +442,19 @@ function GoalModal({
     }
   }
 
+  async function handleSubmit() {
+    const parsedTarget = validateForm()
+    if (parsedTarget === null) return
+
+    if (!initial && !commitmentAffirmed) {
+      setSaveAfterAffirm(true)
+      setShowCommitmentModal(true)
+      return
+    }
+
+    await saveGoal(parsedTarget)
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-xs" onClick={onClose} />
@@ -443,6 +472,7 @@ function GoalModal({
               type="button"
               onClick={() => {
                 setType('savings')
+                setCommitmentAffirmed(false)
                 setFormError(null)
               }}
               className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
@@ -458,6 +488,7 @@ function GoalModal({
               type="button"
               onClick={() => {
                 setType('debt_payoff')
+                setCommitmentAffirmed(false)
                 setFormError(null)
               }}
               className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
@@ -633,15 +664,256 @@ function GoalModal({
             </div>
           </div>
 
+          {!initial && (
+            <div
+              className={`rounded-xl border p-3.5 transition-colors ${
+                commitmentAffirmed
+                  ? type === 'debt_payoff'
+                    ? 'border-coral/35 bg-coral/[0.06]'
+                    : 'border-primary/35 bg-primary/[0.06]'
+                  : 'border-border bg-secondary/25'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <label className="flex items-start gap-2.5 cursor-pointer flex-1">
+                  <input
+                    type="checkbox"
+                    checked={commitmentAffirmed}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSaveAfterAffirm(false)
+                        setShowCommitmentModal(true)
+                      } else {
+                        setCommitmentAffirmed(false)
+                      }
+                    }}
+                    className={`w-4 h-4 mt-0.5 rounded shrink-0 ${
+                      type === 'debt_payoff' ? 'accent-rose-400' : 'accent-emerald-400'
+                    }`}
+                  />
+                  <div>
+                    <span className="text-xs font-semibold block leading-snug">
+                      {commitmentAffirmed
+                        ? 'Commitment affirmed'
+                        : 'This is a new goal I am committing to'}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground leading-snug">
+                      {commitmentAffirmed
+                        ? type === 'debt_payoff'
+                          ? 'You acknowledged this debt and committed to becoming debt-free.'
+                          : 'You made a commitment to stay disciplined for your financial future.'
+                        : 'Check to read and affirm your commitment before creating this goal.'}
+                    </span>
+                  </div>
+                </label>
+                {commitmentAffirmed && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSaveAfterAffirm(false)
+                      setShowCommitmentModal(true)
+                    }}
+                    className={`text-[11px] font-semibold shrink-0 hover:underline ${
+                      type === 'debt_payoff' ? 'text-coral' : 'text-primary'
+                    }`}
+                  >
+                    Re-read
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {formError && <p className="text-xs text-coral">{formError}</p>}
 
           <button
             type="button"
             onClick={() => void handleSubmit()}
             disabled={saving}
-            className="w-full bg-primary text-primary-foreground py-3 rounded-xl font-bold text-sm hover:opacity-90 transition-opacity disabled:opacity-40"
+            className={`w-full py-3 rounded-xl font-bold text-sm hover:opacity-90 transition-opacity disabled:opacity-40 ${
+              type === 'debt_payoff'
+                ? 'bg-coral text-background'
+                : 'bg-primary text-primary-foreground'
+            }`}
           >
             {saving ? 'Saving...' : initial ? 'Save Changes' : 'Create Goal'}
+          </button>
+        </div>
+      </div>
+
+      {showCommitmentModal && (
+        <CommitmentModal
+          type={type}
+          goalName={name.trim()}
+          amount={previewAmount}
+          saveOnConfirm={saveAfterAffirm}
+          onClose={() => {
+            setShowCommitmentModal(false)
+            setSaveAfterAffirm(false)
+          }}
+          onConfirm={async () => {
+            setCommitmentAffirmed(true)
+            setShowCommitmentModal(false)
+            if (saveAfterAffirm) {
+              setSaveAfterAffirm(false)
+              const parsedTarget = validateForm()
+              if (parsedTarget !== null) {
+                await saveGoal(parsedTarget)
+              }
+            }
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function CommitmentModal({
+  type,
+  goalName,
+  amount,
+  saveOnConfirm,
+  onClose,
+  onConfirm,
+}: {
+  type: GoalType
+  goalName: string
+  amount: number
+  saveOnConfirm: boolean
+  onClose: () => void
+  onConfirm: () => Promise<void>
+}) {
+  const [checked, setChecked] = useState(false)
+  const isDebt = type === 'debt_payoff'
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={onClose} />
+      <div
+        className={`relative bg-card rounded-2xl p-6 sm:p-7 w-full max-w-md border shadow-2xl shadow-black/50 animate-fade-in-up ${
+          isDebt ? 'border-coral/35' : 'border-primary/35'
+        }`}
+      >
+        {/* Soft accent glow */}
+        <div
+          className={`pointer-events-none absolute -top-px left-8 right-8 h-px ${
+            isDebt
+              ? 'bg-gradient-to-r from-transparent via-coral/70 to-transparent'
+              : 'bg-gradient-to-r from-transparent via-primary/70 to-transparent'
+          }`}
+        />
+
+        <div className="flex items-start justify-between gap-3 mb-5">
+          <div className="flex items-center gap-3">
+            <div
+              className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                isDebt ? 'bg-coral/12 text-coral' : 'bg-primary/12 text-primary'
+              }`}
+            >
+              {isDebt ? <Flame className="w-5 h-5" /> : <ShieldCheck className="w-5 h-5" />}
+            </div>
+            <div>
+              <p
+                className={`text-[10px] font-semibold uppercase tracking-widest ${
+                  isDebt ? 'text-coral' : 'text-primary'
+                }`}
+              >
+                {isDebt ? 'Debt Freedom Pledge' : 'Financial Commitment'}
+              </p>
+              <h3 className="font-bold text-base leading-tight mt-0.5">
+                {isDebt ? 'Break Free From This Debt' : 'Commit to Your Goal'}
+              </h3>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-muted-foreground hover:text-foreground"
+            aria-label="Close"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {(goalName || amount > 0) && (
+          <div className="rounded-xl bg-secondary/40 border border-border px-3.5 py-2.5 mb-5 flex items-center justify-between gap-3">
+            <span className="text-xs font-semibold truncate">
+              {goalName || (isDebt ? 'Debt Payoff Goal' : 'New Savings Goal')}
+            </span>
+            {amount > 0 && (
+              <span
+                className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
+                  isDebt ? 'text-coral' : 'text-primary'
+                }`}
+              >
+                {formatCurrency(amount)}
+              </span>
+            )}
+          </div>
+        )}
+
+        <blockquote
+          className={`relative rounded-xl border-l-2 pl-4 pr-3 py-3 text-sm leading-relaxed text-foreground/95 mb-5 ${
+            isDebt ? 'border-coral bg-coral/[0.04]' : 'border-primary bg-primary/[0.04]'
+          }`}
+        >
+          {isDebt ? (
+            <>
+              &ldquo;I acknowledge that this debt will be paid off, and I will be financially free
+              from the weight and chokehold it holds over my future. Freedom won&rsquo;t happen by
+              accident &mdash; it will take discipline, patience, and honest choices every week.
+              Even when progress feels slow or life gets expensive, I commit to chipping away until
+              this balance hits zero.&rdquo;
+            </>
+          ) : (
+            <>
+              &ldquo;This is a financial goal that I intend to achieve. I know the only way to
+              reach it will be through consistency and financial discipline. Wealth is not created
+              instantly. I understand that life happens and there will be hardships along the way
+              &mdash; and I commit to staying the course for my financial future.&rdquo;
+            </>
+          )}
+        </blockquote>
+
+        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-secondary/30 border border-border cursor-pointer mb-5 hover:bg-secondary/45 transition-colors">
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={(e) => setChecked(e.target.checked)}
+            className={`w-4 h-4 mt-0.5 rounded shrink-0 ${
+              isDebt ? 'accent-rose-400' : 'accent-emerald-400'
+            }`}
+          />
+          <span className="text-xs font-medium leading-snug">
+            {isDebt
+              ? 'I acknowledge this debt and commit to paying it down with discipline.'
+              : 'I affirm this commitment to myself and my financial future.'}
+          </span>
+        </label>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2.5 rounded-xl border border-border text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-colors"
+          >
+            Go Back
+          </button>
+          <button
+            type="button"
+            disabled={!checked}
+            onClick={() => void onConfirm()}
+            className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition-all active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed ${
+              isDebt
+                ? 'bg-coral text-background hover:opacity-90'
+                : 'bg-primary text-primary-foreground hover:opacity-90'
+            }`}
+          >
+            {saveOnConfirm
+              ? isDebt
+                ? 'I Commit & Create Debt Goal'
+                : 'I Commit & Create Goal'
+              : 'I Commit'}
           </button>
         </div>
       </div>

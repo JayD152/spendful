@@ -25,10 +25,12 @@ import {
   deleteCheckin,
   fetchCheckins,
   fetchLatestCheckinState,
+  savePaySettings,
   submitWeeklyCheckin,
   type AppSubscription,
   type CheckinComparison,
   type CheckinItemDiff,
+  type CheckinSchedule,
   type GoalDebtScope,
   type GoalType,
   type PayFrequency,
@@ -114,6 +116,7 @@ function CheckInPage() {
 
   const [previousCheckin, setPreviousCheckin] = useState<WeeklyCheckin | null>(null)
   const [hasCurrentWeekCheckin, setHasCurrentWeekCheckin] = useState(false)
+  const [schedule, setSchedule] = useState<CheckinSchedule | null>(null)
   const [daysSinceLastCheckin, setDaysSinceLastCheckin] = useState<number | null>(null)
   const [history, setHistory] = useState<WeeklyCheckin[]>([])
   const [expandedId, setExpandedId] = useState<number | null>(null)
@@ -126,6 +129,8 @@ function CheckInPage() {
 
   // Draft form state
   const [checkinDate, setCheckinDate] = useState(todayIso())
+  const [checkinDay, setCheckinDay] = useState(0)
+  const [savingDay, setSavingDay] = useState(false)
   const [payFrequency, setPayFrequency] = useState<PayFrequency>('weekly')
   const [payAmount, setPayAmount] = useState('')
   const [gotPaidThisWeek, setGotPaidThisWeek] = useState(true)
@@ -147,9 +152,11 @@ function CheckInPage() {
 
       setPreviousCheckin(latestState.latest)
       setHasCurrentWeekCheckin(latestState.hasCurrentWeekCheckin)
+      setSchedule(latestState.schedule)
       setDaysSinceLastCheckin(latestState.daysSinceLastCheckin)
       setHistory(historyList)
 
+      setCheckinDay(latestState.paySettings.checkinDay ?? 0)
       setPayFrequency(latestState.paySettings.payFrequency)
       setPayAmount(latestState.paySettings.payAmount > 0 ? String(latestState.paySettings.payAmount) : '')
       setGotPaidThisWeek(true)
@@ -332,6 +339,7 @@ function CheckInPage() {
 
       const result = await submitWeeklyCheckin({
         checkinDate,
+        checkinDay,
         payAmount: Math.max(0, num(payAmount)),
         payFrequency,
         gotPaidThisWeek,
@@ -528,10 +536,25 @@ function CheckInPage() {
         </div>
       ) : tab === 'entry' ? (
         <div className="space-y-5">
+          {schedule?.isCheckinDue && !savedResult && (
+            <div className="rounded-2xl border border-amber-accent/35 bg-amber-accent/[0.06] px-4 py-3.5 text-xs flex items-start gap-3">
+              <Calendar className="w-4 h-4 text-amber-accent shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-foreground text-sm">
+                  {schedule.isCheckinDayToday
+                    ? `Hey — it's ${schedule.dayName}, time to check in.`
+                    : `Hey — it's time to check in (${schedule.dayName}).`}
+                </p>
+                <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                  Being honest is painful, but we are in this together for the better. Do your check-in.
+                </p>
+              </div>
+            </div>
+          )}
           {hasCurrentWeekCheckin && !savedResult && (
             <div className="rounded-xl border border-primary/25 bg-primary/8 px-4 py-3 text-xs text-primary flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              You already logged a check-in this week. Saving another will create a new snapshot and compare against the previous one.
+              You already logged a check-in for this {schedule?.dayName ?? 'week'} cycle. Next check-in: {schedule ? `${schedule.dayName}, ${formatShortDate(schedule.nextCheckinDate)}` : 'next week'}.
             </div>
           )}
 
@@ -542,8 +565,49 @@ function CheckInPage() {
                 <DollarSign className="w-4 h-4 text-primary" />
               </div>
               <div>
-                <h2 className="font-semibold text-sm">1. Check-In Date & Pay</h2>
-                <p className="text-xs text-muted-foreground">Enter your weekly or biweekly paycheck amount.</p>
+                <h2 className="font-semibold text-sm">1. Check-In Schedule & Pay</h2>
+                <p className="text-xs text-muted-foreground">Pick your weekly check-in day and enter your pay.</p>
+              </div>
+            </div>
+
+            {/* Weekly Check-In Day (Sun–Sat) */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  Weekly Check-In Day (repeats every week)
+                </label>
+                {savingDay && <span className="text-[10px] text-primary">Saving...</span>}
+              </div>
+              <div className="grid grid-cols-7 gap-1.5">
+                {(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const).map((label, idx) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={async () => {
+                      setCheckinDay(idx)
+                      setSavingDay(true)
+                      try {
+                        await savePaySettings({
+                          payAmount: Math.max(0, num(payAmount)),
+                          payFrequency,
+                          checkinDay: idx,
+                        })
+                        const refreshed = await fetchLatestCheckinState()
+                        setSchedule(refreshed.schedule)
+                        setHasCurrentWeekCheckin(refreshed.hasCurrentWeekCheckin)
+                      } finally {
+                        setSavingDay(false)
+                      }
+                    }}
+                    className={`py-2 rounded-xl text-xs font-semibold border transition-all ${
+                      checkinDay === idx
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-secondary/40 text-muted-foreground hover:text-foreground hover:bg-secondary/70'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
 

@@ -122,33 +122,42 @@ function DashboardPage() {
       )}
 
       {/* Weekly Cadence Banner */}
-      {overview && !overview.hasCurrentWeekCheckin && (
-        <div className="rounded-2xl border border-amber-accent/30 bg-amber-accent/[0.06] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-fade-in-up stagger-1">
+      {overview && overview.schedule.isCheckinDue && (
+        <div className="rounded-2xl border border-amber-accent/35 bg-amber-accent/[0.06] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-fade-in-up stagger-1">
           <div className="flex items-start gap-3">
             <div className="w-9 h-9 rounded-xl bg-amber-accent/15 flex items-center justify-center shrink-0">
               <Calendar className="w-4.5 h-4.5 text-amber-accent" />
             </div>
             <div>
               <p className="text-sm font-bold text-foreground">
-                {overview.checkinCount === 0
-                  ? 'Ready to start your weekly tracking?'
-                  : `Weekly check-in due for week of ${formatShortDate(overview.currentWeekStart)}`}
+                {overview.schedule.isCheckinDayToday
+                  ? `Hey — it's ${overview.schedule.dayName}, time to check in.`
+                  : overview.checkinCount === 0
+                    ? "Hey — it's time for your first check-in."
+                    : `Hey — it's time to check in (${overview.schedule.dayName}${overview.schedule.daysOverdue > 0 ? `, ${overview.schedule.daysOverdue}d past` : ''}).`}
               </p>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                {overview.checkinCount === 0
-                  ? 'Log your pay, bank balances, debt, savings goals, and subscriptions once to establish your baseline.'
-                  : `Your last entry was ${overview.daysSinceLastCheckin ?? 0} day${
-                      overview.daysSinceLastCheckin === 1 ? '' : 's'
-                    } ago. Update this week’s amounts to see what changed.`}
+              <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                Being honest is painful, but we are in this together for the better. Do your check-in.
               </p>
             </div>
           </div>
           <Link
             to="/check-in"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-accent hover:opacity-80 shrink-0"
+            className="inline-flex items-center gap-1.5 text-xs font-bold bg-amber-accent text-background px-4 py-2 rounded-xl hover:opacity-90 transition-opacity shrink-0 self-start sm:self-center"
           >
-            Start Check-In <ArrowRight className="w-3.5 h-3.5" />
+            Do Check-In <ArrowRight className="w-3.5 h-3.5" />
           </Link>
+        </div>
+      )}
+      {overview && !overview.schedule.isCheckinDue && (
+        <div className="rounded-xl border border-primary/20 bg-primary/[0.04] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs animate-fade-in-up stagger-1">
+          <span className="flex items-center gap-2 text-primary font-medium">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            Checked in for this week
+          </span>
+          <span className="text-muted-foreground">
+            Next check-in: <strong className="text-foreground">{overview.schedule.dayName}, {formatShortDate(overview.schedule.nextCheckinDate)}</strong>
+          </span>
         </div>
       )}
 
